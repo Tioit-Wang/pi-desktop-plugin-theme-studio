@@ -1,0 +1,92 @@
+module.exports = async ({ check, studio, js, inside, clickTop, press, fillLabel, until, selectTop, activeCanvasId, ai, aiContext, assert, load }) => {
+  const visible = (name, selector) => until(name, () => js(`!!document.querySelector(${JSON.stringify(selector)})`));
+  const variable = (key, expected) => until(key, () => inside(`getComputedStyle(document.documentElement).getPropertyValue('${key}').trim() === '${expected}'`));
+  await check('E14 static package source lock, declaration round trip, independent pair', async () => {
+    const { writeZip } = await import('../lib/v2/exchange-zip.mjs');
+    const source = '.sidebar { color: #112233; }\n@media (min-width: 480px) { .unmapped { --keep: calc(2px + 1em); } }';
+    const id = 'externaltest';
+    const manifest = { name:'External', contributes:{ themes:[{id, label:'External', base:'dark', path:'theme.css'}] } };
+    const bytes = writeZip(new Map([['manifest.json',Buffer.from(JSON.stringify(manifest))],['theme.css',Buffer.from(source)]]));
+    const imported = await studio.request({action:'import', name:'external.zip', bytes});
+    assert.equal(imported.id, id);
+    await load(id); await press('代码');
+    await visible('read only CodeMirror', '.cm-content[contenteditable=false]');
+    await clickTop('=解锁底稿');
+    await visible('unlocked CodeMirror', '.cm-content[contenteditable=true]');
+    await press('安全声明');
+    await fillLabel('编辑 .sidebar 的 color', '#abcdef');
+    const draft = () => studio.db.read(id).draft;
+    await until('safe rewrite', () => draft().files['imported.css'] === source.replace('#112233','#abcdef'));
+    assert.equal(draft().originalCss, source);
+    await press('创建明暗配对'); await clickTop('=亮色');
+    await fillLabel('编辑 .sidebar 的 color', '#456789');
+    await until('counterpart update', () => draft().schemePair?.counterpart.files['imported.css'].includes('#456789'));
+    await clickTop('=暗色 · 主');
+    assert.equal(draft().files['imported.css'], source.replace('#112233','#abcdef'));
+    assert.equal(draft().originalCss, source);
+  });
+  await check('E17/E24 history UI selective group undo, stale and foreign calls rejected', async () => {
+    const id = 'historytest';
+    const panel = (action, args={}) => studio.request({action,id,...args});
+    await panel('create'); await load(id);
+    const ctx = aiContext('e17-group');
+    const patch = (baseRevision, color, options = {}) => ai('patch', { baseRevision, changes:{variables:{'--group-color':color}} }, {...ctx,...options});
+    const first = await patch(1,'red');
+    assert.equal(first.transaction.id,id);
+    await panel('patch', { baseRevision:2, changes:{variables:{'--manual':'blue'}} });
+    const second = await patch(2,'green',{agentId:'child'});
+    assert.equal(second.transaction.steps,2);
+    await variable('--group-color','green'); await variable('--manual','blue');
+    assert.equal((await ai('undo',{baseRevision:2},ctx)).code,'CONFLICT');
+    for (const action of ['undo','redo','restore','rollback']) {
+      const result = await ai(action,{transactionId:first.transaction.transactionId,baseRevision:4,revision:1},aiContext('foreign'));
+      assert.equal(result.ok,false);
+    }
+    await press('历史');
+    await visible('history version', '[aria-label="查看 r4 快照"]');
+    await press('查看 r4 快照');
+    await clickTop('=撤销整轮 AI 设计');
+    await variable('--group-color',''); await variable('--manual','blue');
+    assert.equal((await patch(5,'purple')).ok,false);
+    const next = await ai('patch',{baseRevision:5,changes:{variables:{'--ai-undo':'gold'}}},aiContext('own'));
+    await variable('--ai-undo','gold');
+    assert.equal((await ai('undo',{baseRevision:next.revision},aiContext('own'))).revision,7);
+    await variable('--ai-undo',''); await variable('--manual','blue');
+  });
+  await check('E22 shared style and independent inputs, hidden transaction continues, explicit close stops', async () => {
+    const id = 'dualtest';
+    await studio.request({action:'create',id}); await load(id);
+    const a = await activeCanvasId(id);
+    const manage = 'select[aria-label="画布管理"]';
+    const active = () => activeCanvasId(id);
+    const input = () => inside(`document.querySelector('.composer-input').textContent`);
+    const type = async text => {
+      await clickTop('=交互');
+      await inside(`document.querySelector('.composer-input').focus();document.execCommand('insertText',false,'${text}')`);
+      await until('draft '+text, async () => await input() === text);
+    };
+    await type('draftA'); await clickTop('button[title="新建画布"]');
+    await until('empty B', async () => (await active()).canvasId !== a.canvasId && !await input());
+    await type('draftB');
+    const b = await active();
+    const ctx = aiContext('e22');
+    const patch = (baseRevision,value) => ai('patch',{baseRevision,changes:{variables:{'--shared-color':value}}},ctx);
+    assert.equal((await patch(1,'red')).transaction.canvasId,b.canvasId);
+    await variable('--shared-color','red');
+    await selectTop(manage,'close');
+    await until('A restored',async () => (await active()).canvasId === a.canvasId && await input() === 'draftA');
+    assert.equal((await patch(2,'blue')).transaction.canvasId,b.canvasId);
+    await variable('--shared-color','blue');
+    assert.equal((await ai('simulate',{command:'dialog'},ctx)).code,'CANVAS_UNAVAILABLE');
+    assert.equal(await inside(`!!document.querySelector('.overlay .dialog input')`),false);
+    const reopen = async () => {
+      await selectTop(manage,'open:'+b.canvasId);
+      await until('B restored',async () => (await active()).canvasId === b.canvasId && await input() === 'draftB');
+      await variable('--shared-color','blue');
+    };
+    await reopen(); await selectTop(manage,'stop');
+    await until('B stopped',async () => (await active()).canvasId === a.canvasId);
+    assert.equal((await patch(3,'orange')).ok,false);
+    await reopen();
+  });
+};

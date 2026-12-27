@@ -1,0 +1,15 @@
+.live-bar :is(button,select,input), .live-prompt button { flex: none; font: inherit; color: inherit; background: transparent; padding: 4px 6px; border-radius: 5px; }
+.live-bar :is(select,input), .live-prompt button { background: var(--tile, #8882); }
+.live-bar option { background: Canvas; color: CanvasText; }
+.live-bar :is(button,select):hover, .live-prompt button:hover { background: #8883; }
+.live-bar input { width: 50px; appearance: textfield; }
+.live-bar input::-webkit-inner-spin-button { appearance: none; }
+.live-viewport { position:absolute; box-shadow: 0 1px 5px #0002, 0 8px 32px #0002; }
+.live-viewport iframe { border: 0; display:block; }
+.live-target { position: absolute; pointer-events: none; outline: 2px solid #5297ff; }
+.live-target.hover { background: #549dff13; outline-width: 1px; }
+.live-resize { position:absolute; right:-6px; bottom:-6px; width:12px; height:12px; border: 2px solid #5297ff; background:white; border-radius:3px; cursor:nwse-resize; touch-action:none; }
+.live-prompt { position:absolute; top: 12px; left:50%; transform:translateX(-50%); border-radius:10px; background:Canvas; color:CanvasText; display:flex; align-items:center; padding:10px; gap:8px; font-size:12px; width:max-content; max-width:95%; box-shadow:0 4px 20px #0003; }
+.live-bar button[aria-pressed=true] { background: #538fff22; color: var(--accent, #538fff); }
+.live-bar button:disabled { opacity: .55; }
+.live-bar .live-prompt textarea { resize: vertical; padding: 8px; background: #8881; border: 1px solid #8884; border-radius: 6px; }

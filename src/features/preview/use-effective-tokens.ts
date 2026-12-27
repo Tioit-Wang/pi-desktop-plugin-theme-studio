@@ -51,34 +51,56 @@ function toRgba(value: string): Rgba | null {
 export function useEffectiveTokens(
   shellRef: React.RefObject<HTMLElement | null>,
   deps: unknown[],
+  base?: string,
 ): Record<string, string> {
   const [effective, setEffective] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    const shell = shellRef.current;
-    if (!shell) return;
-    const probe = document.createElement("div");
-    probe.setAttribute("aria-hidden", "true");
-    probe.style.cssText =
-      "position:absolute;left:-9999px;top:0;width:1px;height:1px;pointer-events:none;";
-    shell.append(probe);
-
-    const read = (name: string): string => {
-      probe.style.backgroundColor = "";
-      probe.style.backgroundColor = `var(--ds-${name})`;
-      const computed = getComputedStyle(probe).backgroundColor;
-      if (!computed) return "";
-      const rgba = toRgba(computed) ?? core.parseColor(computed);
-      if (!rgba) return "";
-      return rgba.a < 1 ? core.toHex8(rgba) : core.toHex(rgba);
-    };
-
+    let shell = shellRef.current;
+    let temp: HTMLDivElement | null = null;
+    if (!shell) {
+      // The live canvas is cross-origin. Resolve scoped theme colors locally.
+      temp = document.createElement("div");
+      temp.className = "pv-root";
+      if (base) temp.dataset.theme = base;
+      temp.setAttribute("aria-hidden", "true");
+      temp.style.cssText =
+        "position:absolute;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none;";
+      document.body.append(temp);
+      shell = temp;
+    }
+    // Batch all writes before asking Chromium for any computed values. In
+    // particular, do not invalidate style between each pair of token reads.
+    const probes = document.createElement('div');
+    probes.setAttribute('aria-hidden', 'true');
+    probes.style.cssText = 'position:absolute;left:-9999px;top:0;width:1px;height:1px;pointer-events:none;';
+    const samples = core.TOKEN_KEYS.map(key => {
+      const child = document.createElement('div');
+      child.style.backgroundColor = `var(--ds-${key})`;
+      probes.append(child);
+      return child;
+    });
+    shell.append(probes);
     const next: Record<string, string> = {};
-    for (const key of core.TOKEN_KEYS) next[key] = read(key);
-    probe.remove();
-    setEffective(next);
+    const colors = new Map<string, string>();
+    try {
+      samples.forEach((sample, index) => {
+        const computed = getComputedStyle(sample).backgroundColor;
+        let value = colors.get(computed);
+        if (value === undefined) {
+          const rgba = toRgba(computed) ?? core.parseColor(computed);
+          value = !rgba ? '' : rgba.a < 1 ? core.toHex8(rgba) : core.toHex(rgba);
+          colors.set(computed, value);
+        }
+        next[core.TOKEN_KEYS[index]] = value;
+      });
+    } finally {
+      probes.remove();
+      temp?.remove();
+    }
+    setEffective(prev => core.TOKEN_KEYS.every(key => prev[key] === next[key]) ? prev : next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
+  }, [...deps, base]);
 
   return effective;
 }

@@ -35,6 +35,8 @@ const zlib = require("node:zlib");
  */
 let core = null;
 let presets = null;
+let studio;
+const studioManifest = require('./manifest.json');
 
 async function loadThemeModel() {
   if (core && presets) return;
@@ -86,6 +88,9 @@ const PRESET_IMAGE_DIR = "assets/presets";
 
 /** 未知面板 channel 会转发到这里；白名单之外一律报错。 */
  const PANEL_HANDLERS = {
+   "studio.v2": (payload) => studio.request(payload),
+   ...Object.fromEntries(['list','get','save','create','copy','rename','close','activate','events'].map(action =>
+     [`studio.canvas.${action}`, payload => studio.request({ ...payload, action: `canvas.${action}` })])),
    "studio.library": () => readLibrary(),
    "studio.theme.save": (payload) => saveTheme(payload),
    "studio.theme.remove": (payload) => removeTheme(payload),
@@ -122,7 +127,7 @@ async function readLibrary() {
   return {
      pluginId: pi.plugin.getId(),
      runtimeApi: await detectRuntimeApi(),
-    themes,
+    themes: studio ? studio.list().map(({ id }) => studio.db.read(id).draft) : themes,
     active: typeof state.active === "string" ? state.active : "",
     applied: typeof state.applied === "string" ? state.applied : "",
     registered,
@@ -481,6 +486,13 @@ async function registeredThemeId(localId) {
    // 所以图片不再需要复制进插件包，也就不需要静态贡献与 manifest 声明。
    const result = { channel: "runtime", bytes: await registerTheme(theme, images) };
    await persist({ ...state, themes, active: theme.id });
+   if (studio) {
+     const previous = studio.db.seed(theme);
+     if (!previous.draft.builtin) {
+       studio.db.patch(theme.id, previous.revision, theme, 'legacy');
+       studio.db.save(theme.id);
+     }
+   }
    const fullId = await registeredThemeId(theme.id);
    return { ok: true, id: theme.id, ...result, fullId };
  }
@@ -1204,23 +1216,7 @@ async function importThemes() {
 }
 
 async function removeTheme(payload) {
-  const id = String((payload && payload.id) || "");
-  const state = await readState();
-  const themes = (Array.isArray(state.themes) ? state.themes : []).filter(
-    (entry) => entry && entry.id !== id,
-  );
-  try {
-    await pi.themes.remove(id);
-  } catch {
-    // 宿主里本来就没有（比如上次启动失败）—— 本地删掉即可。
-  }
-  await persist({
-    ...state,
-    themes,
-    active: state.active === id ? "" : state.active,
-    applied: state.applied === id ? "" : state.applied,
-  });
-  return { ok: true, remaining: themes.length };
+  return studio.remove(payload?.id, payload?.baseRevision);
 }
 
 async function applyTheme(payload) {
@@ -1319,9 +1315,11 @@ const AGENT_TOOL = {
 function guarded(handler) {
   return async (args, ctx) => {
     try {
+      ctx?.signal?.throwIfAborted();
+      if (['plan', 'goal'].includes(ctx?.mode) && handler !== toolList) throw Error('只读模式不允许修改');
       return await handler(args, ctx);
     } catch (error) {
-      return { ok: false, error: String((error && error.message) || error) };
+      return { ok: false, error: String((error && error.message) || error), code: error.code, revision: error.revision, conflicts: error.paths };
     }
   };
 }
@@ -1580,11 +1578,16 @@ function resolveTargetId(rawId, themes, state) {
   throw new Error(`主题不存在：${rawId}。现有：${known}（要新建就别传 id）`);
 }
 
-/** 一份「主题补丁」→ 落盘注册。新建与修改走的是同一条路。 */
-async function writeThemeFromSpec(args) {
+// Compatibility writes use the same draft as the panel, never upsert a live theme.
+function withRemovals(before, after) {
+  if (!after || typeof after !== 'object' || Array.isArray(after)) return after;
+  return Object.fromEntries([...new Set([...Object.keys(before || {}), ...Object.keys(after)])]
+    .map(key => [key, Object.hasOwn(after, key) ? withRemovals(before?.[key], after[key]) : null]));
+}
+async function writeThemeFromSpec(args, ctx) {
   const input = args && typeof args === "object" ? args : {};
   const state = await readState();
-  const themes = Array.isArray(state.themes) && state.themes.length ? state.themes : presets.clone();
+  const themes = studio.db.list().map(({ id }) => studio.db.read(id).draft);
   const taken = new Set(themes.map((theme) => theme.id));
 
   const requestedId = String(input.id || "").trim();
@@ -1598,10 +1601,14 @@ async function writeThemeFromSpec(args) {
   };
   let theme;
   let created = false;
+  let original;
   let copiedFrom = "";
 
   if (requestedId) {
     const targetId = resolveTargetId(requestedId, themes, state);
+    original = studio.db.read(targetId);
+    if (!original.draft.builtin && original.revision !== input.baseRevision)
+      return { ok: false, code: 'CONFLICT', revision: original.revision, error: '请先读取最新版本并传 baseRevision' };
     const source = themes.find((item) => item.id === targetId);
     if (source.builtin === true) {
       // 内置预设是用户挑颜色时的参照物：改它等于把参照物也改了。这里先复制一份，
@@ -1693,22 +1700,20 @@ async function writeThemeFromSpec(args) {
   }
   for (const region of report.regions) for (const id of region.revealed) report.revealed.push(id);
 
-  // 入库门槛：对比度 + 按钮配对 + 抬升条漂白（core.auditDesign）。
-  // 带 forceAudit: true 可以带着未达标的设计强行落盘 —— 审计结果仍会带回。
+  // 对比度不足仍然允许保存；实际应用需用户确认试用。
   const auditFailures = core.auditDesign(theme, theme.base);
-  if (auditFailures.length > 0 && input.forceAudit !== true) {
-    return {
-      ok: false,
-      error:
-        "审计未通过（" + auditFailures.length + " 项）。修好再存，或确认后传 forceAudit: true 强行落盘。",
-      failures: auditFailures,
-    };
-  }
   if (auditFailures.length > 0) report.audit = auditFailures;
 
-  const result = await saveTheme({ theme });
-  const applied = input.apply === true;
-  if (applied) await applyTheme({ id: theme.id });
+  const images = (await readState()).images || {};
+  ctx?.signal?.throwIfAborted();
+  const cssBytes = Buffer.byteLength(studio.build(theme, images).css);
+  if (created && studio.exists(theme.id)) throw Error('主题 ID 已被占用，请重试');
+  if (!created && studio.db.read(theme.id).revision !== original.revision) throw Error('项目版本冲突，请重新读取');
+  const project = await studio.request(created ? { action: 'create', theme } : {
+    action: 'patch', id: theme.id, baseRevision: original.revision, changes: withRemovals(original.draft, theme),
+  }, 'AI', ctx);
+  studio.db.save(theme.id);
+  const applied = input.apply === true && (await studio.request({ action: 'trial', id: theme.id, baseRevision: project.revision }, 'AI', ctx)).confirmed;
 
   return {
     ok: true,
@@ -1717,12 +1722,12 @@ async function writeThemeFromSpec(args) {
     id: theme.id,
     label: theme.label,
     base: theme.base,
-    cssBytes: result.bytes,
+    cssBytes, revision: project.revision,
     applied,
     report,
     hint: applied
       ? ""
-      : `已写入但没有切换。要让用户立刻看到效果，再调一次 ${AGENT_TOOL.write} 并传 apply: true（id 用 ${theme.id}）`,
+      : '已保存，未切换。仅在用户要求时调用 theme_studio_manage 的 trial，等待宿主确认。',
   };
 }
 
@@ -1731,14 +1736,15 @@ async function writeThemeFromSpec(args) {
 async function toolList(args) {
   const input = args && typeof args === "object" ? args : {};
   const state = await readState();
-  const themes = Array.isArray(state.themes) && state.themes.length ? state.themes : presets.clone();
+  const projects = studio.list();
+  const themes = projects.map(({ id }) => studio.db.read(id).draft);
   const applied = typeof state.applied === "string" ? state.applied : "";
   const images = imageList(state);
   const result = {
     ok: true,
     count: themes.length,
     applied,
-    themes: themes.map((theme) => themeSummary(theme, applied)),
+    themes: themes.map((theme, i) => ({ ...themeSummary(theme, applied), revision: projects[i].revision })),
     images: images.map((image) => ({
       id: image.id,
       name: image.name,
@@ -1775,22 +1781,9 @@ async function toolImportImage(args) {
   };
 }
 
-async function toolDelete(args) {
-  const input = args && typeof args === "object" ? args : {};
-  const id = String(input.id || "").trim();
-  if (!id) throw new Error("id 是必需的");
-  const state = await readState();
-  const themes = Array.isArray(state.themes) ? state.themes : [];
-  const targetId = resolveTargetId(id, themes, state);
-  const theme = themes.find((item) => item.id === targetId);
-  const removed = await removeTheme({ id: targetId });
-  const pruned = input.pruneImages === true ? await pruneImages() : null;
-  return {
-    ok: true,
-    removed: { id: theme.id, label: theme.label },
-    remaining: removed.remaining,
-    prunedImages: pruned ? pruned.removed : 0,
-  };
+async function toolDelete() {
+  // Risk level and model-supplied booleans are not a user confirmation channel.
+  return { ok: false, code: 'CONFIRMATION_REQUIRED', error: '宿主没有可信的删除确认接口，请用户在面板自行确认删除。未删除主题或图片。' };
 }
 
 /**
@@ -1805,6 +1798,7 @@ async function registerAgentTools() {
     return;
   }
   const descriptors = [
+    ...studio.toolDescriptors(studioManifest),
     {
       name: AGENT_TOOL.list,
       description:
@@ -1849,8 +1843,8 @@ async function registerAgentTools() {
         "「要透明/透出来」→ 区域 fill:\"transparent\"，整窗 tokens:{bg-primary:\"transparent\", bg-sidebar:\"transparent\", bg-composer:\"transparent\"}；" +
         "「图放了看不见」→ 该区域 reveal:true。\n" +
         "改内置预设（builtin:true）会先自动复制一份再改，预设保持原样（返回值 copiedFrom 说明来源）。" +
-        "想让用户立刻看到效果要传 apply:true —— 不传就只是写入。",
-      risk: "medium",
+        "修改已有项目必须传 baseRevision。仅在用户要求时传 apply:true 发起保护试用，需用户在宿主确认。",
+      risk: "high",
       schema: {
         type: "object",
         properties: {
@@ -1861,7 +1855,8 @@ async function registerAgentTools() {
           },
           label: { type: "string", description: "主题名；新建时用（纯中文名会得到 custom-N 这样的 id）" },
           base: { type: "string", enum: ["dark", "light"], description: "基底配色，新建时默认 dark" },
-          apply: { type: "boolean", description: "写完后立刻把这个主题设为应用主题（应用窗口换色）" },
+          baseRevision: { type: 'integer', minimum: 1 },
+          apply: { type: "boolean", description: "发起保护试用，不可代替用户确认" },
           tokens: {
             type: "object",
             additionalProperties: { type: "string" },
@@ -1941,7 +1936,7 @@ async function registerAgentTools() {
     {
       name: AGENT_TOOL.remove,
       description:
-        "主题工坊：删除一个主题。**只在用户明确要求时使用**（这是不可撤销的）。可选 pruneImages 顺带清掉不再被任何主题引用的图片文件。",
+        "兼容入口：无可信删除确认通道，拒绝删除和清理，请用户在面板操作。",
       risk: "high",
       schema: {
         type: "object",
@@ -1963,7 +1958,7 @@ async function registerAgentTools() {
 
 async function unregisterAgentTools() {
   if (!pi.agent || typeof pi.agent.unregisterTool !== "function") return;
-  for (const name of Object.values(AGENT_TOOL)) {
+  for (const { name } of studioManifest.contributes.agentTools) {
     try {
       await pi.agent.unregisterTool(name);
     } catch {
@@ -2110,6 +2105,8 @@ async function seedPresetImages(state, themes) {
 async function onLoad() {
   // 主题模型是 ESM，先装上：后面每一个 handler 都依赖它。
   await loadThemeModel();
+  const { createStudio } = await import('./lib/v2/studio.mjs');
+  studio = createStudio({ pi, dataDir: await pi.plugin.getDataPath(), readState, persist, pickDirectory, imagePath, deriveThemeId });
   // Agent 工具注册失败（例如宿主还没授权 agent.tool.register）不该让整个插件加载失败：
   // 面板与主题注册照常，只是少一组工具。
   try {
@@ -2123,6 +2120,7 @@ async function onLoad() {
     keywords: ["theme", "studio", "主题", "工坊", "配色", "外观", "渐变", "背景"],
     category: "Appearance",
     run: async () => {
+      if (pi.ui.revealView) return pi.ui.revealView({ viewId: 'studio' });
       await pi.ui.openPanel({ title: "主题工坊" });
     },
   });
@@ -2182,6 +2180,7 @@ async function onLoad() {
       if (seededImages.added) console.log(`[theme-studio] 预设贴图已落盘 ${seededImages.added} 张`);
     }
     const themes = merged.themes;
+    await studio.load({ ...state, themes, images: seededImages.images });
     const images = seededImages.images;
 
    // 全部走运行时注册：宿主会解析 CSS 里的绝对路径（ADR 0255），所以这里不写任何
@@ -2189,6 +2188,7 @@ async function onLoad() {
    let viaRuntime = 0;
    let failed = 0;
    for (const theme of themes) {
+     if (!studio.visible(theme)) continue;
      try {
        await registerTheme(normalizeTheme(theme), images);
        viaRuntime += 1;
@@ -2204,6 +2204,7 @@ async function onLoad() {
  }
 
 async function onUnload() {
+  studio?.dispose();
   // 运行时主题由宿主在插件卸载时一并清理；这里只需摘掉命令。
   await unregisterAgentTools();
   await pi.commands.unregister(COMMAND_ID);

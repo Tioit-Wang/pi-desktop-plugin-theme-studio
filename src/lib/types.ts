@@ -38,7 +38,22 @@ export type SidebarImage =
 
 export type ThemeBase = "dark" | "light";
 
-/** 一份主题设计。tokens 只存被改过的 key（未改的留给宿主）。 */
+/** v2 组件规则：同一组件可以有多条（基础规则 + 状态组合规则）。属性名 kebab-case。 */
+export type ThemeComponentRule = {
+  id: string;
+  states?: string[];
+  kind?: string;
+  shared?: string;
+  styles: Record<string, string>;
+  important?: string[];
+};
+
+/**
+ * 一份主题设计。tokens 只存被改过的 key（未改的留给宿主）。
+ *
+ * schemaVersion / variables / shared / components / files 是 v2 顶层新增字段；
+ * 老主题没有这些字段，由引擎迁移补齐（migrateTheme）。
+ */
 export type Theme = {
   id: string;
   label: string;
@@ -47,6 +62,32 @@ export type Theme = {
   tokens: Record<string, string>;
   sidebarImage?: SidebarImage;
   regions?: Record<string, Surface>;
+  schemaVersion?: number;
+  variables?: Record<string, string>;
+  shared?: Record<string, Record<string, string>>;
+  components?: ThemeComponentRule[];
+  files?: Record<string, string>;
+  /** 导入的静态主题授权文本（与素材授权分开保存）。 */
+  license?: string;
+  /** 第三方静态 CSS 的原始文本；导入后只读保留，供对照与往返。 */
+  originalCss?: string;
+  /** 导入源元数据与默认锁定状态（缺省时若存在 originalCss 也视为锁定）。 */
+  source?: ThemeSourceMeta;
+  /** 可选的明暗配对方案，随项目一同保存，不影响单独编译。 */
+  schemePair?: ThemeSchemePair;
+};
+
+export type ThemeSourceMeta = {
+  format?: string;
+  name?: string;
+  /** 被保护的源码文件名，默认 imported.css。 */
+  file?: string;
+  locked?: boolean;
+};
+
+export type ThemeSchemePair = {
+  version?: number;
+  counterpart?: Theme;
 };
 
 /** 一张上传过的图片。path 是绝对路径（ADR 0255）。 */
@@ -106,7 +147,7 @@ export type PluginBridge = {
 /** 悬浮面板里的四块内容。 */
 export type PaneId = "region" | "token" | "images" | "audit";
 
-/** 预览里的三个视图。 */
+/** 预览里的三个视图（旧版 ReplicaShell / 经典降级模式用）。 */
 export type PreviewView = "chat" | "settings" | "menu";
 
 /**

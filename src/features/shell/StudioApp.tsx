@@ -1,267 +1,93 @@
-import { useEffect, useMemo, useRef } from "react";
+import { LoaderCircle, TriangleAlert } from "lucide-react";
+import { useEffect } from "react";
 
-import { Toaster } from "@/components/ui/toaster";
+import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { AuditPanel } from "@/features/panels/AuditPanel";
-import { ImagesPanel } from "@/features/panels/ImagesPanel";
-import { RegionPanel } from "@/features/panels/RegionPanel";
-import { TokenPanel } from "@/features/panels/TokenPanel";
-import { ReplicaShell } from "@/features/preview/ReplicaShell";
-import { regionParent, useRegionPicks } from "@/features/preview/region-picks";
-import { useEffectiveTokens } from "@/features/preview/use-effective-tokens";
-import { CanvasColumn } from "@/features/shell/CanvasColumn";
-import { FloatingPanel, LibraryOrb, Rail, StatusBar } from "@/features/shell/Chrome";
-import { LibraryColumn } from "@/features/shell/LibraryColumn";
-import { Topbar } from "@/features/shell/Topbar";
-import * as core from "@/lib/theme-model";
-import {
-  PANE_TITLES,
-  activeTheme,
-  imageIdsIn,
-  initAppearance,
-  overriddenCount,
-  previewColors,
-  previewCss,
-  themeBase,
-  useStudio,
-} from "@/store/studio-store";
+import { Workbench } from "@/features/v2/Workbench";
+import { initAppearance, useStudio } from "@/store/studio-store";
+
+/**
+ * 根组件：启动时读取主题库并探测 studio.v2。
+ *  - v2 可用：三栏工作台（真实预览 / 属性 / 变量 / 共享 / 代码 / 历史 / 协作）。
+ *  - v2 不可用（老宿主 / 旧插件进程）：显示明确的降级说明，不再回退到 ReplicaShell 或经典界面。
+ */
 export function StudioApp() {
-  const s = useStudio();
-  const shellRef = useRef<HTMLDivElement>(null);
+  const v2Available = useStudio((state) => state.v2Available);
+  const loading = useStudio((state) => state.loading);
+  const loaded = useStudio((state) => state.loaded);
+  const status = useStudio((state) => state.status);
+  const statusError = useStudio((state) => state.statusError);
+  const v2Error = useStudio((state) => state.v2Error);
 
-  const theme = activeTheme(s);
-  const base = themeBase(theme);
-  const css = useMemo(
-    () => previewCss(theme, s.images, s.previewData, s.pluginId),
-    [theme, s.images, s.previewData, s.pluginId],
-  );
-
-  // 预览里实际解析出来的颜色：对比度、顶栏读数、token 的「当前值」都靠它。
-  const effective = useEffectiveTokens(shellRef, [css]);
-
-  // 区域点选：按 REGIONS 贴标签，点哪里改哪里。
-  const onPick = useRegionPicks(shellRef, s.region, (id) => {
-    s.pickRegion(id);
-    s.openPane("region");
-  });
-
-  // 启动：库 + 宿主基调。
   useEffect(() => {
-    void s.load();
+    void useStudio.getState().load();
     return initAppearance();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 当前设计用到的图片预读成 data: URL（宿主 scheme 只为已应用主题服务）。
-  const imageKey = imageIdsIn(theme).join(",");
-  useEffect(() => {
-    void s.prefetchImages();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.active, imageKey]);
-
-  /**
-   * 键盘：
-   *   Esc                 先收面板，再把选中的区域往上还一层
-   *   Ctrl/⌘ + S          注册当前主题（不切应用）
-   *   Ctrl/⌘ + R          聚焦主题名，改名
-   */
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const mod = event.metaKey || event.ctrlKey;
-      if (mod && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        void s.push();
-        return;
-      }
-      if (mod && event.key.toLowerCase() === "r") {
-        event.preventDefault();
-        const input = document.querySelector<HTMLInputElement>("[data-theme-name]");
-        input?.focus();
-        input?.select();
-        return;
-      }
-      if (event.key !== "Escape") return;
-      const target = event.target as HTMLElement | null;
-      if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) {
-        target.blur();
-        return;
-      }
-      if (s.pane) {
-        s.closePane();
-        return;
-      }
-      const parent = regionParent(s.region);
-      if (parent) s.pickRegion(parent);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [s]);
-
-  const gated = s.runtimeApi.available === false;
-  const usedIds = useMemo(
-    () => [...new Set(s.themes.flatMap((item) => imageIdsIn(item)))],
-    [s.themes],
-  );
-  const strip = theme ? previewColors(theme, s.defaults) : [];
-  const worst = useMemo(() => {
-    const rows = Object.keys(effective).length ? core.audit(effective) : [];
-    return rows.length ? core.worstRatio(rows) : 0;
-  }, [effective]);
-
-  return (
-    <TooltipProvider>
-      <div className="flex h-screen flex-col overflow-hidden bg-background text-ink">
-        <Topbar
-          themeLabel={theme?.label ?? "—"}
-          base={base}
-          builtin={theme?.builtin === true}
-          overridden={overriddenCount(theme)}
-          strip={strip}
-          worst={worst}
-          applied={Boolean(s.applied) && s.applied === theme?.id}
-          appliedLabel={theme?.label ?? ""}
-          disabled={!theme}
-          gated={gated}
-          libraryOpen={s.libraryOpen}
-          paneOpen={Boolean(s.pane)}
-          onRename={(label) => s.rename(label)}
-          onToggleLibrary={() => s.setLibraryOpen(!s.libraryOpen)}
-          onTogglePane={() => (s.pane ? s.closePane() : s.openPane(s.lastPane))}
-          onCopy={() => void s.copyCss()}
-          onExportTheme={() => void s.exportTheme(shellRef.current)}
-          onExportPreview={() => void s.exportPreview(shellRef.current)}
-          onImportTheme={() => void s.importTheme()}
-          onApply={() => void s.applyCurrent()}
-          onSave={() => {
-            void s.push().then(() => s.applyCurrent());
-          }}
-        />
-
-        <div className="relative flex min-h-0 flex-1">
-          <LibraryColumn
-            open={s.libraryOpen}
-            themes={s.themes}
-            active={s.active}
-            applied={s.applied}
-            filter={s.filter}
-            defaults={s.defaults}
-            onFilter={s.setFilter}
-            onSelect={s.selectTheme}
-            onDuplicate={s.duplicateTheme}
-            onDelete={s.deleteTheme}
-            onApply={(id) => {
-              // 菜单里应用的可能不是当前选中项：先选中再应用。
-              s.selectTheme(id);
-              void s.applyCurrent();
-            }}
-            onRename={(id) => {
-              s.selectTheme(id);
-              const input = document.querySelector<HTMLInputElement>("[data-theme-name]");
-              input?.focus();
-              input?.select();
-            }}
-            onNew={s.newTheme}
-            onCollapse={() => s.setLibraryOpen(false)}
-          />
-
-          <div className="relative flex min-w-0 flex-1">
-            {!s.libraryOpen ? <LibraryOrb onClick={() => s.setLibraryOpen(true)} /> : null}
-
-            <CanvasColumn
-              view={s.view}
-              zoom={s.zoom}
-              onView={s.setView}
-              onZoom={s.setZoom}
-              onPickShell={() => {
-                s.pickRegion("shell");
-                s.openPane("region");
-              }}
-            >
-              <ReplicaShell
-                base={base}
-                view={s.view}
-                picked={s.region}
-                themeLabel={theme?.label ?? ""}
-                dockMeta={`${base} 基底 · 覆盖 ${overriddenCount(theme)} 个 token`}
-                swatch={strip}
-                shellRef={shellRef}
-                onPick={onPick}
-              />
-            </CanvasColumn>
-
-            <FloatingPanel
-              title={s.pane ? PANE_TITLES[s.pane] : PANE_TITLES[s.lastPane]}
-              open={Boolean(s.pane)}
-              onClose={() => s.closePane()}
-              // 内置预设只读：检查面板不改任何东西，留着能看；其余三块盖蒙版。
-              readOnly={Boolean(theme?.builtin) && s.pane !== "audit"}
-              onDuplicate={() => s.active && s.duplicateTheme(s.active)}
-            >
-              {s.pane === "region" && theme ? (
-                <RegionPanel
-                  region={s.region}
-                  theme={theme}
-                  images={s.images}
-                  previewData={s.previewData}
-                  pluginId={s.pluginId}
-                  onPick={s.pickRegion}
-                  onCommit={s.commit}
-                  onUpload={s.putImage}
-                  onSidebarImage={s.setSidebarImage}
-                  onReveal={s.revealUpper}
-                />
-              ) : null}
-              {s.pane === "token" && theme ? (
-                <TokenPanel
-                  theme={theme}
-                  defaults={s.defaults[base] ?? {}}
-                  effective={effective}
-                  onSetToken={s.setToken}
-                  onInvalid={(message) => s.setStatus(message, true, { toast: false })}
-                />
-              ) : null}
-              {s.pane === "images" ? (
-                <ImagesPanel
-                  images={s.images}
-                  orphans={s.orphans}
-                  themes={s.themes}
-                  usedIds={usedIds}
-                  previewData={s.previewData}
-                  pluginId={s.pluginId}
-                  onRemove={(id) => void s.removeImage(id)}
-                  onPrune={() => void s.pruneImages()}
-                  onDropOrphan={(path) => void s.dropOrphan(path)}
-                />
-              ) : null}
-              {s.pane === "audit" ? <AuditPanel effective={effective} /> : null}
-            </FloatingPanel>
-
-            <Rail
-              pane={s.pane}
-              onOpen={s.openPane}
-              onClose={() => s.closePane()}
-            />
+  if (v2Available === null) {
+    if (!loading && !loaded) {
+      return (
+        <TooltipProvider>
+          <div className="flex h-screen flex-col items-center justify-center gap-2 bg-background px-6 text-center text-ink">
+            <TriangleAlert className="size-5 text-warning" />
+            <p className="text-ui-md font-semibold">读取主题库失败</p>
+            <p className="max-w-md text-ui-sm leading-relaxed text-faint">
+              {statusError ? status : "插件桥不可用或宿主没有响应"}
+            </p>
+            <Button className="mt-1" onClick={() => window.location.reload()}>
+              重新加载面板
+            </Button>
           </div>
-        </div>
-
-        <StatusBar text={statusText(s, theme?.label ?? "")} error={s.statusError} />
-        <Toaster />
-
-        {/* 预览用的主题 CSS：选择器已经限定在 .pv-root[data-theme=…] 上 */}
-        <style dangerouslySetInnerHTML={{ __html: css }} />
-      </div>
-    </TooltipProvider>
-  );
-}
-
-function statusText(state: ReturnType<typeof useStudio.getState>, label: string): string {
-  if (!state.loaded && state.loading) return "正在读取主题库…";
-  if (state.runtimeApi.available === false) {
+        </TooltipProvider>
+      );
+    }
     return (
-      "宿主的运行时主题 API 不可用（pi.themes / pi.app.setTheme）：本插件需要 " +
-      "PI-Desktop ≥ 0.14.8，且应用要从未合并前的旧代码重启。当前只能预览，无法注册主题。" +
-      (state.runtimeApi.reason ? `（${state.runtimeApi.reason}）` : "")
+      <TooltipProvider>
+        <div className="flex h-screen flex-col items-center justify-center gap-2 bg-background text-ui-sm text-muted">
+          <LoaderCircle className="v2-spin size-5" />
+          正在读取主题库与 v2 草稿…
+          {v2Error ? <span className="max-w-md text-center text-ui-2xs text-faint">{v2Error}</span> : null}
+        </div>
+      </TooltipProvider>
     );
   }
-  return state.status || (label ? `正在编辑「${label}」` : "");
+
+  if (v2Available === false) {
+    return (
+      <TooltipProvider>
+        <div className="flex h-screen items-center justify-center bg-background px-6 text-ink">
+          <section
+            role="alert"
+            className="flex w-full max-w-lg flex-col gap-2.5 rounded-md border border-line bg-panel p-5 shadow-[var(--ui-shadow-orb)]"
+          >
+            <div className="flex items-center gap-2">
+              <TriangleAlert className="size-4 flex-none text-warning" />
+              <h1 className="text-ui-lg font-semibold">当前宿主不支持主题工坊 2.0 接口</h1>
+            </div>
+            <p className="text-ui-sm leading-relaxed text-ink-2">
+              工坊工作台需要插件进程提供 <code className="rounded-3xs bg-tile-hover px-1 font-mono text-ui-2xs">studio.v2</code>{" "}
+              通道（read / patch / save / restore / history / preview / inspect / trial / context / export / create / fork /
+              import / importAsset / assets）以及宿主隔离预览。旧版 ReplicaShell 复刻与经典界面已移除，因此这里不再渲染旧编辑器。
+            </p>
+            <p className="text-ui-2xs leading-relaxed text-faint">
+              请更新 PI-Desktop 与主题工坊插件后重新打开面板；原有主题数据与图片仍保存在插件设置与数据目录里，不会被改动。
+            </p>
+            {v2Error ? (
+              <pre className="max-h-28 overflow-auto rounded-sm border border-line bg-tile p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-warning">
+                {v2Error}
+              </pre>
+            ) : null}
+            <div className="flex items-center gap-1.5">
+              <Button size="sm" onClick={() => window.location.reload()}>
+                重新检测
+              </Button>
+              <span className="text-ui-2xs text-faint">如果宿主已更新，重新加载面板即可恢复工作台。</span>
+            </div>
+          </section>
+        </div>
+      </TooltipProvider>
+    );
+  }
+
+  return <Workbench />;
 }

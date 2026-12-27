@@ -1,0 +1,504 @@
+/*
+ * Theme Studio 2.0 工作台自己的样式：只补交互层（拖拽把手、画布命中框、
+ * 动画）与 CodeMirror 6 的紧凑主题；颜色一律走工坊的 --ui-* 变量。
+ */
+
+:root {
+  --v2-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --v2-fast: 120ms;
+  --v2-med: 180ms;
+}
+
+.v2-resizer {
+  background: transparent;
+}
+.v2-resizer:focus-visible {
+  outline: none;
+}
+
+.v2-dot-grid {
+  background-color: var(--ui-canvas);
+  background-image: radial-gradient(circle at 1px 1px, var(--ui-dot) 1px, transparent 0);
+  background-size: 14px 14px;
+}
+
+.v2-frame {
+  position: relative;
+  overflow: visible;
+  border-radius: 10px;
+  background: #0b0d12;
+  box-shadow:
+    0 0 0 1px var(--ui-border-strong),
+    0 18px 44px rgba(0, 0, 0, 0.42);
+}
+.v2-frame-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 10px;
+  object-fit: fill;
+  user-select: none;
+  pointer-events: none;
+}
+.v2-overlay {
+  position: absolute;
+  inset: 0;
+}
+.v2-bound {
+  position: absolute;
+  border-radius: 4px;
+  pointer-events: none;
+  transition:
+    box-shadow var(--v2-fast) var(--v2-ease),
+    background-color var(--v2-fast) var(--v2-ease);
+}
+.v2-bound.is-hover {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--ui-accent) 62%, transparent),
+    0 0 0 1px color-mix(in oklab, var(--ui-accent) 22%, transparent);
+  background: color-mix(in oklab, var(--ui-accent) 7%, transparent);
+}
+.v2-bound.is-selected {
+  box-shadow:
+    inset 0 0 0 1.5px var(--ui-accent),
+    0 0 0 1px color-mix(in oklab, var(--ui-accent) 30%, transparent);
+  background: color-mix(in oklab, var(--ui-accent) 9%, transparent);
+}
+.v2-bound.is-flash {
+  animation: v2-flash 700ms var(--v2-ease);
+}
+.v2-bound-tag {
+  position: absolute;
+  top: -18px;
+  left: -1px;
+  display: inline-flex;
+  height: 17px;
+  max-width: 220px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  border-radius: 4px 4px 4px 0;
+  background: var(--ui-accent);
+  color: var(--ui-accent-ink);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.v2-bound.is-selected .v2-bound-tag {
+  background: var(--ui-accent);
+}
+.v2-bound.is-hover:not(.is-selected) .v2-bound-tag {
+  background: color-mix(in oklab, var(--ui-accent) 78%, transparent);
+}
+@keyframes v2-flash {
+  0% {
+    box-shadow:
+      inset 0 0 0 2px var(--ui-accent),
+      0 0 0 0 color-mix(in oklab, var(--ui-accent) 55%, transparent);
+  }
+  70% {
+    box-shadow:
+      inset 0 0 0 2px var(--ui-accent),
+      0 0 0 10px transparent;
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 1.5px var(--ui-accent),
+      0 0 0 1px color-mix(in oklab, var(--ui-accent) 30%, transparent);
+  }
+}
+
+.v2-tab-strip {
+  scrollbar-width: none;
+}
+.v2-tab-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.v2-panel-in {
+  animation: v2-panel-in var(--v2-med) var(--v2-ease) both;
+}
+@keyframes v2-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.v2-list-row {
+  animation: v2-row-in 160ms var(--v2-ease) both;
+}
+@keyframes v2-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.v2-spin {
+  animation: v2-spin 900ms linear infinite;
+}
+@keyframes v2-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---- CodeMirror 6 紧凑主题（用 --ui-* 变量，随工坊基调切换） ---- */
+.v2-cm .cm-editor {
+  height: 100%;
+  background: transparent;
+  color: var(--ui-text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.v2-cm .cm-editor.cm-focused {
+  outline: none;
+}
+.v2-cm .cm-scroller {
+  overflow: auto;
+  font-family: var(--font-mono);
+}
+.v2-cm .cm-content {
+  padding: 6px 0;
+  caret-color: var(--ui-accent);
+}
+.v2-cm .cm-line {
+  padding: 0 8px 0 4px;
+}
+.v2-cm .cm-gutters {
+  background: transparent;
+  border-right: 1px solid var(--ui-border);
+  color: var(--ui-faint);
+  font-size: 10.5px;
+}
+.v2-cm .cm-lineNumbers .cm-gutterElement {
+  padding: 0 6px 0 8px;
+  min-width: 28px;
+}
+.v2-cm .cm-activeLine {
+  background: color-mix(in oklab, var(--ui-accent) 5%, transparent);
+}
+.v2-cm .cm-activeLineGutter {
+  background: transparent;
+  color: var(--ui-text-2);
+}
+.v2-cm .cm-selectionBackground,
+.v2-cm .cm-editor.cm-focused .cm-selectionBackground {
+  background: color-mix(in oklab, var(--ui-accent) 22%, transparent) !important;
+}
+.v2-cm .cm-cursor,
+.v2-cm .cm-dropCursor {
+  border-left-color: var(--ui-accent);
+}
+.v2-cm .cm-matchingBracket {
+  background: color-mix(in oklab, var(--ui-accent) 18%, transparent);
+  outline: 1px solid color-mix(in oklab, var(--ui-accent) 45%, transparent);
+}
+.v2-cm .cm-tooltip {
+  border: 1px solid var(--ui-border-strong);
+  border-radius: 6px;
+  background: var(--ui-raised);
+  color: var(--ui-text);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  font-size: 11px;
+}
+.v2-cm .cm-tooltip-autocomplete ul li[aria-selected] {
+  background: var(--ui-tile-hover);
+  color: var(--ui-text);
+}
+.v2-cm .cm-panels {
+  background: var(--ui-panel);
+  color: var(--ui-text);
+  border-color: var(--ui-border);
+}
+.v2-cm .cm-panels.cm-panels-top {
+  border-bottom: 1px solid var(--ui-border);
+}
+.v2-cm .cm-search {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 6px;
+  font-size: 11px;
+}
+.v2-cm .cm-search input,
+.v2-cm .cm-search button {
+  height: 22px;
+  border: 1px solid var(--ui-border);
+  border-radius: 4px;
+  background: var(--ui-tile);
+  color: var(--ui-text);
+  font-size: 11px;
+  padding: 0 5px;
+}
+.v2-cm .cm-search button {
+  cursor: pointer;
+}
+.v2-cm .cm-search label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--ui-muted);
+}
+.v2-cm .cm-color-swatch {
+  width: 12px;
+  height: 12px;
+  margin-left: 4px;
+  padding: 0;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: 3px;
+  vertical-align: -2px;
+  cursor: pointer;
+  background: none;
+  appearance: none;
+}
+.v2-cm .cm-lintRange-error {
+  text-decoration: underline wavy var(--ui-error);
+  text-underline-offset: 3px;
+}
+.v2-cm .cm-lintRange-warning {
+  text-decoration: underline wavy var(--ui-warning);
+  text-underline-offset: 3px;
+}
+.v2-cm .cm-diagnostic {
+  font-size: 11px;
+  padding: 4px 8px;
+}
+.v2-cm .cm-diagnostic-error {
+  border-left: 3px solid var(--ui-error);
+}
+.v2-cm .cm-diagnostic-warning {
+  border-left: 3px solid var(--ui-warning);
+}
+.v2-cm .cm-mergeView,
+.v2-cm .cm-mergeViewEditors {
+  height: 100%;
+}
+.v2-cm .cm-mergeView .cm-editor {
+  font-size: 11px;
+}
+.v2-cm .cm-changedLine {
+  background: color-mix(in oklab, var(--ui-success) 12%, transparent);
+}
+.v2-cm .cm-deletedChunk {
+  background: color-mix(in oklab, var(--ui-error) 12%, transparent);
+}
+.v2-cm .cm-insertedLine {
+  background: color-mix(in oklab, var(--ui-success) 14%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v2-panel-in,
+  .v2-list-row,
+  .v2-bound.is-flash {
+    animation-duration: 1ms;
+  }
+  .v2-spin {
+    animation-duration: 2s;
+  }
+  .v2-bound,
+  .v2-resizer span {
+    transition-duration: 1ms;
+  }
+}
+
+/* ================= L05/L07/L08 + Q82/Q83：响应式工作面板 ================= */
+
+.v2-workbench {
+  --v2-drawer-w: min(340px, calc(100% - 28px));
+}
+
+.v2-workbench .v2-topbar {
+  min-width: 0;
+}
+
+.v2-topbar-identity {
+  overflow: hidden;
+}
+
+.v2-topbar input[data-theme-name] {
+  text-overflow: ellipsis;
+}
+
+.v2-workspace {
+  min-width: 0;
+}
+
+/*
+ * 面板模式按工坊容器宽度（data-v2-layout）切换，覆盖 LeftColumn / Inspector 里
+ * 旧的 max-[1040px] 紧急断点（那些类在 Tailwind utilities 层，未分层的本文件优先）。
+ * ≥1200：两侧常驻；900–1199：左侧浮层 + 右侧常驻；600–899：两侧浮层；
+ * <600：紧凑布局，两侧是互斥抽屉（不改变 store 里的偏好宽度）。
+ */
+.v2-workbench[data-v2-layout="wide"] .v2-workspace > aside:not([aria-label]),
+.v2-workbench[data-v2-layout="wide"] .v2-workspace > aside[aria-label="检查器"],
+.v2-workbench[data-v2-layout="left-float"] .v2-workspace > aside[aria-label="检查器"] {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  box-shadow: none;
+}
+
+.v2-workbench[data-v2-layout="left-float"] .v2-workspace > aside:not([aria-label]) {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 50;
+  max-width: min(380px, 62%);
+  box-shadow: var(--ui-shadow-panel);
+}
+
+.v2-workbench[data-v2-layout="both-float"] .v2-workspace > aside:not([aria-label]) {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 50;
+  max-width: 42%;
+  box-shadow: var(--ui-shadow-panel);
+}
+
+.v2-workbench[data-v2-layout="both-float"] .v2-workspace > aside[aria-label="检查器"] {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: 50;
+  max-width: 48%;
+  box-shadow: var(--ui-shadow-panel);
+}
+
+/* 浮层 / 紧凑 / 试用模式不提供拖宽；列宽偏好保留，回到宽布局时恢复。 */
+.v2-workbench[data-v2-layout="left-float"] .v2-resizer-slot-left,
+.v2-workbench[data-v2-layout="both-float"] .v2-resizer-slot,
+.v2-workbench[data-v2-layout="compact"] .v2-resizer-slot,
+.v2-workbench[data-v2-trial="pending"] .v2-resizer-slot {
+  display: none !important;
+}
+
+/* 紧凑布局：两侧抽屉，同一时刻只显示一个。 */
+.v2-workbench[data-v2-layout="compact"] .v2-workspace > aside:not([aria-label]),
+.v2-workbench[data-v2-layout="compact"] .v2-workspace > aside[aria-label="检查器"] {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 60;
+  display: none;
+  max-width: 92%;
+  box-shadow: var(--ui-shadow-panel);
+}
+
+.v2-workbench[data-v2-layout="compact"] .v2-workspace > aside[aria-label="检查器"] {
+  inset: 0 0 0 auto;
+}
+
+.v2-workbench[data-v2-layout="compact"][data-v2-panel="left"] .v2-workspace > aside:not([aria-label]),
+.v2-workbench[data-v2-layout="compact"][data-v2-panel="right"] .v2-workspace > aside[aria-label="检查器"] {
+  display: flex;
+  width: var(--v2-drawer-w) !important;
+  animation: v2-drawer-in-left 200ms var(--v2-ease) both;
+}
+
+.v2-workbench[data-v2-layout="compact"][data-v2-panel="right"] .v2-workspace > aside[aria-label="检查器"] {
+  animation-name: v2-drawer-in-right;
+}
+
+/* 试用（含宿主临时缩到 360px）：两侧收起，保留只读紧凑画布与状态条。 */
+.v2-workbench[data-v2-trial="pending"] .v2-workspace > aside {
+  display: none !important;
+}
+
+.v2-workbench[data-v2-trial="pending"] .v2-workspace {
+  opacity: 0.82;
+}
+
+.v2-drawer-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  background: color-mix(in oklab, #000 38%, transparent);
+  cursor: default;
+  animation: v2-fade-in 140ms var(--v2-ease) both;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.v2-trial-bar {
+  animation: v2-panel-in var(--v2-med) var(--v2-ease) both;
+}
+
+/* 360px / 紧凑布局下让画布工具条换行，而不是横向溢出或裁切。 */
+.v2-workbench[data-v2-layout="compact"] .v2-workspace > section > div:first-child {
+  height: auto;
+  min-height: 38px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  padding: 5px 8px;
+}
+
+.v2-workbench[data-v2-layout="compact"] .v2-workspace > section > div:first-child > .flex-1 {
+  display: none;
+}
+
+.v2-workbench[data-v2-layout="compact"] .v2-workspace > section > div:first-child > nav {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+.v2-workbench[data-v2-layout="compact"] .v2-workspace > section .v2-dot-grid {
+  padding: 8px;
+}
+
+@keyframes v2-drawer-in-left {
+  from {
+    opacity: 0.55;
+    transform: translateX(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes v2-drawer-in-right {
+  from {
+    opacity: 0.55;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes v2-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 339px) {
+  .v2-topbar-identity {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .v2-workbench[data-v2-layout="compact"][data-v2-panel="left"] .v2-workspace > aside,
+  .v2-workbench[data-v2-layout="compact"][data-v2-panel="right"] .v2-workspace > aside,
+  .v2-drawer-scrim,
+  .v2-trial-bar {
+    animation-duration: 1ms !important;
+  }
+}

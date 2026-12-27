@@ -19,7 +19,7 @@ import type {
 export type Channels = {
   "studio.library": { payload: void; result: LibraryResponse };
   "studio.theme.save": { payload: { theme: Theme }; result: SaveResult };
-  "studio.theme.remove": { payload: { id: string }; result: { ok: boolean; remaining: number } };
+  "studio.theme.remove": { payload: { id: string; baseRevision: number }; result: { ok: boolean; remaining: number } };
   "studio.apply": { payload: { id: string }; result: ApplyResult };
   "studio.state.put": { payload: { state: Record<string, unknown> }; result: { ok: boolean } };
   "studio.image.put": {
@@ -62,6 +62,18 @@ export type Channels = {
   };
   };
   "studio.image.read": { payload: { id: string }; result: ReadImageResult };
+  /** v2 引擎统一入口：action = read / patch / save / restore / history / preview / inspect / trial / context / export / create / fork / import / importAsset / assets */
+  "studio.v2": {
+    payload: { action: string; id?: string; [key: string]: unknown };
+    result: unknown;
+  };
+  /** 宿主工作面板布局：focus = 专注面板，split = 并排协作，exit = 退出并排/恢复原布局 */
+  "view.setLayout": {
+    payload: { mode: "focus" | "split" | "exit" | "edit" | "trial" | "detach" | "redock" };
+    result: unknown;
+  };
+  /** 把文本作为设计上下文附加到宿主 AI 输入框（A03） */
+  "view.designContext": { payload: { text: string }; result: unknown };
   "clipboard.writeText": { payload: { text: string }; result: { ok: boolean } };
   "app.getAppearance": {
     payload: void;

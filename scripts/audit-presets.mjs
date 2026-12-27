@@ -12,11 +12,17 @@
  * 用法：npm run audit:presets（或 node scripts/audit-presets.mjs）。
  */
 import { auditDesign } from "../lib/theme-core.mjs";
-import { PRESETS } from "../lib/presets.mjs";
+import { builtins as PRESETS } from "../lib/v2/builtins.mjs";
+import { compile } from "../lib/v2/compiler.mjs";
+import { CSS_LIMIT, scanCssResources } from "../lib/v2/offline.mjs";
 
 const failures = [];
 
 for (const preset of PRESETS) {
+  const { css, diagnostics } = compile(preset);
+  const { issues } = scanCssResources(css);
+  for (const issue of [...diagnostics, ...issues]) failures.push(`${preset.id}: ${issue.message}`);
+  if (Buffer.byteLength(css) > CSS_LIMIT) failures.push(`${preset.id}: CSS 超过宿主大小限制`);
   for (const failure of auditDesign(preset, preset.base)) {
     failures.push(`${preset.id} (${preset.label}): ${failure}`);
   }
@@ -28,4 +34,4 @@ if (failures.length) {
   process.exit(1);
 }
 
-console.log(`audit:presets — ${PRESETS.length} 个预设全部通过（对比度 + 按钮配对 + 抬升条）。`);
+console.log(`audit:presets — ${PRESETS.length} 个预设通过编译、离线资源、体积、对比度和按钮检查。`);

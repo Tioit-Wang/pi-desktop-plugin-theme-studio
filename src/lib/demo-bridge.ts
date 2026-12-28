@@ -155,7 +155,17 @@ type Stored = { draft: ThemeV2; saved: ThemeV2; revision: number; history: Array
 const store = new Map<string, Stored>();
 const assets: Array<{ id: string; name: string; ext: string; mime: string; bytes: number; license: string }> = [];
 let contextLog: string[] = [];
+const eventListeners = new Map<string, Set<(...args: unknown[]) => void>>();
 
+function emitEvent(event: string, payload: unknown): void {
+  for (const handler of [...(eventListeners.get(event) ?? [])]) {
+    try {
+      handler(payload);
+    } catch {
+      /* 演示模式忽略监听器异常 */
+    }
+  }
+}
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
@@ -642,7 +652,26 @@ function handleInvoke(channel: string, payload: Record<string, unknown>): unknow
       return { ok: true, id: "", remaining: 0, removed: 0, total: 0 };
     case "studio.image.read":
       return { dataUrl: "" };
-    case "view.setLayout":
+    case "view.setLayout": {
+      if (payload.mode === "detach" || payload.mode === "redock") {
+        throw new Error("INVALID_ARGUMENT: use view.setPlacement");
+      }
+      return { ok: true };
+    }
+    case "view.setPlacement": {
+      const placement = payload.placement;
+      if (placement !== "detached" && placement !== "docked") {
+        throw new Error("INVALID_ARGUMENT: placement");
+      }
+      if (typeof document !== "undefined") {
+        document.documentElement?.setAttribute(
+          "data-pi-plugin-panel-shape",
+          placement === "detached" ? "panel" : "view",
+        );
+      }
+      emitEvent("view:placement", { placement });
+      return { ok: true, placement };
+    }
     case "view.designContext":
       return { ok: true };
     default:
@@ -656,7 +685,18 @@ if (!g.pluginBridge) {
   g.pluginBridge = {
     invoke: async (channel: string, payload?: unknown) =>
       handleInvoke(channel, (payload && typeof payload === "object" ? payload : {}) as Record<string, unknown>),
-    on: () => () => {},
+    on: (event: string, handler: (...args: unknown[]) => void) => {
+      let set = eventListeners.get(event);
+      if (!set) {
+        set = new Set();
+        eventListeners.set(event, set);
+      }
+      set.add(handler);
+      return () => {
+        set.delete(handler);
+        if (!set.size) eventListeners.delete(event);
+      };
+    },
     send: () => {},
     getDroppedFilePath: () => null,
   };

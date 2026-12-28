@@ -144,6 +144,12 @@ export type PluginBridge = {
   getDroppedFilePath?: (file: File) => string | null;
 };
 
+declare global {
+  interface Window {
+    pluginBridge?: PluginBridge;
+  }
+}
+
 /** 悬浮面板里的四块内容。 */
 export type PaneId = "region" | "token" | "images" | "audit";
 

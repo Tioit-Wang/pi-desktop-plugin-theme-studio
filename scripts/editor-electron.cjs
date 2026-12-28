@@ -35,6 +35,7 @@ if (process.type === 'renderer') {
   let clipboard = '';
   const calls = {};
   const layoutCalls = [];
+  const placementCalls = [];
   let legacyHost = false;
   const suggestions = [];
   let libraryActive = id;
@@ -59,7 +60,18 @@ if (process.type === 'renderer') {
       return { ok: true };
     }
     if (name === 'studio.image.read') return {};
-    if (name === 'view.setLayout') { layoutCalls.push(args.mode); return { ok: true }; }
+    if (name === 'view.setLayout') {
+      if (args.mode === 'detach' || args.mode === 'redock') throw Error('INVALID_ARGUMENT: use view.setPlacement');
+      layoutCalls.push(args.mode);
+      return { ok: true };
+    }
+    if (name === 'view.setPlacement') {
+      const placement = args.placement;
+      if (placement !== 'detached' && placement !== 'docked') throw Error('INVALID_ARGUMENT: placement');
+      placementCalls.push(placement);
+      wc.send('test:event:view:placement', { placement });
+      return { ok: true, placement };
+    }
     if (legacyHost && name === 'studio.v2' && args.action === 'capabilities') return { visual: true };
     if (name === 'studio.v2') return studio.request(args);
     if (name === 'studio.theme.remove') return studio.remove(args.id, args.baseRevision);
@@ -1187,6 +1199,19 @@ if (process.type === 'renderer') {
       assert.ok(read().draft.components?.some(rule => rule.id === 'chat.tool' && rule.styles?.['background-color'] === '#123456'), 'draft edit must survive width round trips');
       console.log('EVIDENCE E23', observed);
     });
+    await check('E02 placement detach/redock uses view.setPlacement trusted clicks and view:placement events', async () => {
+      placementCalls.length = 0;
+      layoutCalls.length = 0;
+      await resetApp();
+      await clickRealTop('@移出为独立窗口');
+      await until('detached placement applied', async () => await js(`!!document.querySelector('[aria-label="停靠回工作面板"]')`), 4000);
+      assert.deepEqual(placementCalls, ['detached']);
+      await clickRealTop('@停靠回工作面板');
+      await until('docked placement applied', async () => await js(`!!document.querySelector('[aria-label="移出为独立窗口"]')`), 4000);
+      assert.deepEqual(placementCalls, ['detached', 'docked']);
+      assert.ok(!layoutCalls.includes('detach') && !layoutCalls.includes('redock'), 'detach/redock must not use view.setLayout');
+    });
+
 
     await check('E20 sustained drag, AI burst, long transcript and inactive canvas release', async () => {
       await require('./editor-performance.cjs')({ wc, js, inside, resetApp, clickTop, selectBashTool, ensureSection,
@@ -1400,7 +1425,7 @@ if (process.type === 'renderer') {
       console.error(`EDITOR LIVE CHECKS FAILED (${failures.length}):\n` + failures.map(item => `- ${item.name}: ${item.message}`).join('\n'));
       throw Error(`Editor live checks failed: ${failures.length}`);
     }
-    console.log('Editor live canvas acceptance checks passed:', { inputCalls: calls['studio.v2'], layoutCalls, clipboardBytes: clipboard.length });
+    console.log('Editor live canvas acceptance checks passed:', { inputCalls: calls['studio.v2'], layoutCalls, placementCalls, clipboardBytes: clipboard.length });
   } catch (error) {
     try { console.error('EDITOR TOP STATE:', (await js(`document.body.innerText`)).slice(-800)); } catch {}
     try { if (getFrame()) console.error('EDITOR FRAME STATE:', (await inside(`document.body.innerText`)).slice(-500)); } catch {}

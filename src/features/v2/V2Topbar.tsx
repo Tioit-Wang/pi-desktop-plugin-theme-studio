@@ -40,11 +40,15 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   layoutErrorMessage,
+  placementErrorMessage,
+  placementToggleForSurface,
   requestLiveLayout,
   usePanelSurface,
   type LayoutBucket,
   type LiveLayoutMode,
+  type PanelPlacement,
 } from "@/features/v2/live-layout";
+import { errorMessage } from "@/lib/v2-bridge";
 import * as core from "@/lib/theme-model";
 import type { RightTab } from "@/lib/v2-types";
 import * as v2 from "@/lib/v2-utils";
@@ -123,13 +127,9 @@ export function V2Topbar({
   const [draft, setDraft] = useState(theme?.label ?? "");
   const fileRef = useRef<HTMLInputElement>(null);
   const surface = usePanelSurface();
-  const [demoDetached, setDemoDetached] = useState(false);
-  const [switching, setSwitching] = useState<"detach" | "redock" | null>(null);
+  const [switching, setSwitching] = useState<PanelPlacement | null>(null);
 
   useEffect(() => setDraft(theme?.label ?? ""), [theme?.label]);
-  useEffect(() => {
-    if (surface === "detached") setDemoDetached(false);
-  }, [surface]);
 
   const compact = bucket === "compact";
   const showLabels = bucket === "wide" || bucket === "left-float";
@@ -141,7 +141,7 @@ export function V2Topbar({
   const showApplied = bucket === "wide" || bucket === "left-float";
   const showAi = bucket === "wide" || bucket === "left-float";
   const frozen = trialPending;
-  const isDetached = surface === "detached" || (s.demo && demoDetached);
+  const isDetached = surface === "detached";
 
   const base = themeBase(theme);
   const strip = theme ? previewColors(theme, s.defaults) : [];
@@ -164,20 +164,36 @@ export function V2Topbar({
             ? { label: `未保存 · r${s.revision}`, tone: "warning" as const, icon: true }
             : { label: `已保存 · r${s.revision}`, tone: "success" as const, icon: true };
 
-  const changeSurface = async () => {
+  const changeSurface = () => {
     if (frozen || switching) return;
-    const mode: LiveLayoutMode = isDetached ? "redock" : "detach";
-    setSwitching(mode === "detach" ? "detach" : "redock");
+    const placement = placementToggleForSurface(surface);
+    setSwitching(placement);
     onBeforeSurfaceChange();
-    const result = await requestLiveLayout(mode);
-    setSwitching(null);
-    if (!result.ok) {
-      s.setStatus(layoutErrorMessage(mode, result.error), true, { toast: true });
+    if (!window.pluginBridge || typeof window.pluginBridge.invoke !== "function") {
+      setSwitching(null);
+      s.setStatus(placementErrorMessage(placement, "插件桥不可用"), true, { toast: true });
       return;
     }
-    if (s.demo) setDemoDetached(mode === "detach");
-    s.setStatus(
-      mode === "detach" ? "正在移出到独立窗口…" : "正在停靠回工作面板…",
+    let pending: Promise<unknown>;
+    try {
+      // 可信点击：必须在 click 事件处理栈内同步调用，不能先 await 其他工作。
+      pending = window.pluginBridge.invoke("view.setPlacement", { placement });
+    } catch (error) {
+      setSwitching(null);
+      s.setStatus(placementErrorMessage(placement, errorMessage(error)), true, { toast: true });
+      return;
+    }
+    void Promise.resolve(pending).then(
+      () => {
+        setSwitching(null);
+        s.setStatus(
+          placement === "detached" ? "正在移出到独立窗口…" : "正在停靠回工作面板…",
+        );
+      },
+      (error: unknown) => {
+        setSwitching(null);
+        s.setStatus(placementErrorMessage(placement, errorMessage(error)), true, { toast: true });
+      },
     );
   };
 
@@ -491,7 +507,7 @@ export function V2Topbar({
                 ? "停靠回工作面板（保留草稿、选区与源码位置）"
                 : "移出为独立窗口（保留草稿、选区与源码位置）"
             }
-            onClick={() => void changeSurface()}
+            onClick={changeSurface}
           >
             {switching ? (
               <LoaderCircle className="v2-spin size-3.5" />

@@ -5,7 +5,7 @@
 | 场景 | 实测方式与结果 |
 | --- | --- |
 | E01 | 实际隔离客户端 1200px，侧栏隐藏、工坊 750px、真实对话 450px。手动宽度持久化、Tab 和会话切换、非所有者拒绝及关闭恢复另由宿主 work-panel / plugin-view 系列测试覆盖，见清单 L05。 |
-| E02 | 在隔离客户端模拟输入框键入未发送文本，移出再停靠，frame 身份和文本保持。迁移失败路径由宿主用例覆盖，跨重开状态见 E19。 |
+| E02 | 在隔离客户端模拟输入框键入未发送文本，移出再停靠，frame 身份和文本保持。移出/停靠走 `view.setPlacement`（必须在可信点击内直接调用）并处理 `view:placement`，`tests/panel-placement.test.mjs` 覆盖通道分离、模拟桥和 `ui.panel` 同入口冷启动。迁移失败路径由宿主用例覆盖，跨重开状态见 E19。 |
 | E03 | 隔离客户端停靠试用时侧栏 275px、工坊 360px；取消和超时（15330ms）恢复，独立试用最小化后恢复，原生确认保留成功；冻结 r2 后写入 r3 的测试只启用 r2。 |
 | E04–E05 | Electron editor E04：完整 AppShell、设置、首页、工具、工作面板、弹层与菜单。live-frame 的跨域、CSP、IPC、剪贴板/网络隔离和销毁检查结合模拟服务 Vitest 5/5；宿主浏览器预览 11 场景、24 组件、22 帧，无副作用记录。 |
 | E06 | `STUDIO_CHECK_LIVE=1 node scripts/check-headless.mjs ../host-theme-studio` 通过。编辑项目、会话、消息、工具状态后真实 Composer 发送；观察思考行、Bash 执行、增量回答、通知、重命名输入值、重置快照、主题 CSS 保留；复查 CSP、IPC、快捷键与销毁。 |

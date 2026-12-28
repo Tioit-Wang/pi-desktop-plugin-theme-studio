@@ -69,7 +69,12 @@ export type Channels = {
   };
   /** 宿主工作面板布局：focus = 专注面板，split = 并排协作，exit = 退出并排/恢复原布局 */
   "view.setLayout": {
-    payload: { mode: "focus" | "split" | "exit" | "edit" | "trial" | "detach" | "redock" };
+    payload: { mode: "focus" | "split" | "exit" | "edit" | "trial" };
+    result: unknown;
+  };
+  /** 宿主工作面板位置：detached = 移出独立窗口，docked = 停靠回工作面板。必须由可信点击直接调用。 */
+  "view.setPlacement": {
+    payload: { placement: "detached" | "docked" };
     result: unknown;
   };
   /** 把文本作为设计上下文附加到宿主 AI 输入框（A03） */

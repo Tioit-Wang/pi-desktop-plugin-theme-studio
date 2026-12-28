@@ -370,7 +370,7 @@ export async function v2Export(id: string, format: ExportFormat, preview?: strin
 
 /* -------------------------------------------------- 正式接口扩展（A03/A04/U04） */
 
-export async function setPanelLayout(mode: "focus" | "split" | "exit" | "edit" | "trial" | "detach" | "redock"): Promise<unknown> {
+export async function setPanelLayout(mode: "focus" | "split" | "exit" | "edit" | "trial"): Promise<unknown> {
   return invoke("view.setLayout", { mode });
 }
 

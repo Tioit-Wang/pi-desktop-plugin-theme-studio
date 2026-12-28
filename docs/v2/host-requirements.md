@@ -16,5 +16,6 @@
 - `pi.themes.preview(input)` 需要 ui.theme，处理 capabilities/validate/components/render/hitTest/inspect/interact/dispose。只接收受限尺寸与模拟场景；复用实际渲染器和主题校验，无用户页面引用。核对 bounds、样式来源和截图，卸载销毁。同一插件串行渲染，能力缺失时明确报告。
 - `pi.themes.trial(localId)` 只接受已注册的本插件主题；15 秒保护确认，只有保留才持久化。验证超时、取消、关闭和并发。
 - 用户发起的 `view.designContext` 通过 `composer.suggest` 提供短引用建议；用户自行接受、补充并发送。引用仅暂存内存，最多 16 条、有效期 10 分钟。无可用会话时明确提示，不替用户创建或发送消息。
+- 窗口分离 `view.setPlacement`（`{ placement: "detached" | "docked" }`）只在可信点击内同步调用；宿主校验 `ui.panel`/`ui.view`、手势和发送者后移出/停靠，并回发 `view:placement`（`{ placement }`）。`view.setLayout` 仅保留 `focus|split|exit|edit|trial`，传入 `detach|redock` 应拒绝。`ui.panel` 与 `contributes.views[].entry` 保持同一 `renderer/index.html`，独立冷启动可识别并停靠回去；模拟桥与测试覆盖这两个通道。
 
 API 变更同时更新宿主 SDK、进程桥、权限校验、测试、规格和 ADR。实际交付状态见 [TODO](TODO.md)。

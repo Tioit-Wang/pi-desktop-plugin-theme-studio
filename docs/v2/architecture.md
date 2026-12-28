@@ -11,7 +11,7 @@
 │  plugin-theme-preview.ts  隔离预览窗（无 preload、沙箱、capabilities/render/inspect/hitTest）    │
 │  plugin-theme-trial.ts    15 秒试用窗口：确认才写入，取消/超时/释放恢复原主题                     │
 │  plugin-view-layout.ts + work-panel-focus.ts  工作面板专注布局快照与恢复                         │
-│  plugin-services.ts       view.setLayout / view.designContext 面板通道（校验发送者与权限）        │
+│  plugin-services.ts       view.setLayout / view.setPlacement / designContext（发送者/手势/权限）  │
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
                  │ pi.* API、IPC、pluginBridge.invoke(通道)
 ┌────────────────┴──────────────────────── 插件包 pi.theme.studio ───────────────────────────────┐
@@ -164,10 +164,11 @@
 宿主侧改动目前是工作树中的未提交实现；契约与核对见 [host-requirements.md](host-requirements.md) 与宿主 `docs/spec/07-plugins/03-plugin-api.md`、`02-plugin-manifest-schema.md`。摘要：
 
 - **视图声明**：`contributes.views[]` 可加 `layout:"focus"` 与 `sidebarEntry:true`；仅 `placement` 为工作面板（非 `sidebar`）时合法，SDK `validateContributions` 校验类型与组合。`layout:"focus"` 的视图在进入时收起侧栏、把工作面板最大化；`sidebarEntry` 在本地会话侧栏提供快捷入口，打开同一个面板标签而非中心页（宿主 `plugin-ui-ipc.ts`、`SidebarPluginEntries.tsx`）。
-- **布局快照与恢复**：`work-panel-focus.ts` 的 `focusTransition` / `restorePanelAfterFocus` 记录并恢复会话、面板开关/宽度、侧栏折叠与自动折叠状态、原标签与前一个布局；重复进入或并排（`split`）时保留首次快照；切会话/切标签/关面板/卸载视图只做各自该做的恢复。`plugin-view-layout.ts` 校验请求来自当前可见、已授权 `ui.view`、且声明了 `layout:"focus"` 的所属面板视图，再向渲染层发 `pluginViewLayout` IPC。面板用 `view.setLayout`（`focus|split|exit`）触发；入口按钮/命令经 `pi.ui.revealView({ viewId })`。
+- **布局快照与恢复**：`work-panel-focus.ts` 的 `focusTransition` / `restorePanelAfterFocus` 记录并恢复会话、面板开关/宽度、侧栏折叠与自动折叠状态、原标签与前一个布局；重复进入或并排（`split`）时保留首次快照；切会话/切标签/关面板/卸载视图只做各自该做的恢复。`plugin-view-layout.ts` 校验请求来自当前可见、已授权 `ui.view`、且声明了 `layout:"focus"` 的所属面板视图，再向渲染层发 `pluginViewLayout` IPC。布局切换用 `view.setLayout`（`focus|split|exit|edit|trial`）触发；入口按钮/命令经 `pi.ui.revealView({ viewId })`。
+- **窗口分离（placement）**：移出 / 停靠不走 `view.setLayout`，面板在可信点击处理栈内同步调用 `window.pluginBridge.invoke("view.setPlacement", { placement: "detached" | "docked" })`；宿主校验 `ui.panel`/`ui.view`、用户手势与发送者，再移出或停靠并回发 `view:placement`（`{ placement }`）。面板用 `bridge.on("view:placement")` 更新表面状态。`ui.panel` 与 `contributes.views[].entry` 共用 `renderer/index.html`：独立冷启动时 preload 写入的 `data-pi-plugin-panel-shape="panel"` 直接识别为 detached，可再次停靠回工作面板。
 - **`pi.themes.preview(input)`**：需 `ui.theme`；支持 `capabilities/components/render/validate/inspect/interact/hitTest/dispose`。插件进程经 `runtimeThemes.preview` 先 `sanitizeThemeCss`（256 KiB 上限；只放行本插件数据目录内的绝对素材路径并映射成宿主素材 URL），再交给主进程 `previewTheme`：隐藏、无 preload、`sandbox` 的独立 BrowserWindow 加载渲染层 `?themePreview=1`，串行排队（每 owner 最多 4 个挂起任务，单任务 15s 看门狗，空闲 30s 释放，窗口总数上限 4）。渲染层是合成场景与模拟数据，不读用户页面。
 - **`pi.themes.trial(localId)`**：只接受本插件已注册 id；宿主 `createThemeTrial` 显示 15 秒倒计时保护窗（隔离窗口）。确认在期限内才 `settings.set` 写入并保持；取消、关闭、超时、窗口加载失败、写入失败或服务释放均恢复尝试前主题；同一宿主同时只允许一个试用，过期回答不影响后续试用。面板侧 `studio.mjs` 的 `trial`：先 `preview({action:'validate', css})` 并要求通过，再检查项目 head、以派生临时 id `studio_<hash>` `upsert`，调用 `pi.themes.trial(localId)`；确认后 `markApplied` 并写 `studioState.studioApplied`；未确认/异常则在 `finally` 清理临时注册（除非已有更新试用接管）。
-- **上下文建议**：面板通道 `view.designContext` 需 `composer.suggest` 权限、发送者必须是可见工作面板视图、文本 1–200 字符且无换行；主进程经 `composerSuggestion.offer` 提供 30 秒有效期的输入框建议（不会自动发送）。`view.setLayout`/`view.designContext` 都拒绝不可见/过期/未授权发送者（`plugin-view-layout.ts`）。插件不借用 `composer.insertText` 或文件管理器的 `composer.addFileLines`。
+- **上下文建议**：面板通道 `view.designContext` 需 `composer.suggest` 权限、发送者必须是可见工作面板视图、文本 1–200 字符且无换行；主进程经 `composerSuggestion.offer` 提供 30 秒有效期的输入框建议（不会自动发送）。`view.setLayout`/`view.setPlacement`/`view.designContext` 都拒绝不可见/过期/未授权发送者（`view.setPlacement` 另要求可信点击手势，`plugin-view-layout.ts` / `plugin-panel-host.ts` / `plugin-services.ts`）。插件不借用 `composer.insertText` 或文件管理器的 `composer.addFileLines`。
 - **运行时主题注册**：`runtimeThemes` 的 `upsert/remove` 校验归属与 `sanitizeThemeCss`；改写正在应用的同名主题立即生效。`plugin-theme-services.ts` 在 `setThemePreference`、试用提交、主题变更广播、`releaseThemePreview` 时协调外观与预览释放。
 
 宿主测试（TODO 已记录结果，未在本批重跑）：`work-panel-focus.test.mjs` 4 项、`plugin-theme-trial.test.mjs` 6 项、`plugin-runtime-themes.test.mjs`、`plugin-page-routing.test.mjs`，真实 Rust host 安装与独立包视觉对照（TODO P08），以及隔离 Electron 无面板工具、真实 15 秒试用与安装视觉结果（TODO H04/H06/H07/A02/P08）；详见 TODO 与同级 [acceptance.md](acceptance.md)。D04 完整逐项记录仍为 TODO 空框。

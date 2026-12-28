@@ -15,6 +15,7 @@
 | `ui.panel` 与 `contributes.views[].entry` 都指向 `renderer/index.html` | `manifest.json` | Vite 的 `outDir` 就是 `renderer/` |
 | 顶部 `var(--pi-plugin-titlebar-height)`（独立窗口 46px / 停靠 0）是宿主的窗口控制胶囊 | `preload/plugin-panel.ts` → `publishTitlebarHeight` | 页面自己要把它让出来（`.panel-topbar`），否则右侧按钮被胶囊压住 |
 | `pi-plugin-chrome: v3` 会在带子里按可交互元素矩形挖洞 | `preload/plugin-panel.ts` → `PAINT_THROUGH_NO_DRAG_SELECTOR` + MutationObserver | 页面不用自己声明 drag 区域；button/input/[tabindex] 自动可点 |
+| 窗口分离统一走 `view.setPlacement`（`{ placement: "detached" | "docked" }`），宿主回发 `view:placement`（`{ placement }`）；其他布局仍走 `view.setLayout` | 宿主 `plugin-panel-host.ts` / `plugin-services.ts` / `plugin-view-host.ts` | 顶栏在可信点击内同步调用 `window.pluginBridge.invoke`；`live-layout.ts` 监听 `view:placement` 并用 `data-pi-plugin-panel-shape` 兜底冷启动 |
 
 ## 2. 产物形态
 

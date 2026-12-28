@@ -4,7 +4,7 @@
 
 | 原路径和行为 | 复用或替换 | 回归入口 |
 | --- | --- | --- |
-| `plugin-view-layout.ts` 只允许 focus/split/exit，`useWorkPanelFocus` 失焦恢复 | 保留旧调用；新增编辑、试用、移出/停靠与受限调宽，不将切 Tab 当作关闭 | `work-panel-focus.test.mjs`、E01–03 |
+| `plugin-view-layout.ts` 只允许 focus/split/exit，`useWorkPanelFocus` 失焦恢复 | 保留旧调用；新增编辑、试用，移出/停靠改走 `view.setPlacement`（可信点击直接调用）与 `view:placement` 事件，不将切 Tab 当作关闭 | `work-panel-focus.test.mjs`、`tests/panel-placement.test.mjs`、E01–03 |
 | `plugin-theme-preview.ts` 隐藏窗口 + `Scenes.tsx` 单场景 | 保留无界面截图与校验。实时入口由授权能力查询协商；不支持时提示升级，不用截图冒充 | `run-theme-preview.mjs`、`check-headless.mjs`、E04–08 |
 | `CanvasStage.tsx` 贴图 + `locateComponent` 切场景 | 以独立模拟应用及原位定位取代。旧版 `editor-electron.cjs` 的图片/场景假设须替换 | E07–10、E21–23 |
 | `lib/v2/projects.mjs` 草稿、历史与 `studio.mjs` 事务 | 无画布的旧项目派生默认画布，保持主题数据独立；继续检查版本及权限 | `node --test tests/*.mjs`、E14–19、E24 |

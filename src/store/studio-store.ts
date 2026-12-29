@@ -1,10 +1,11 @@
+import { projectNavigation, previewError, startupIssue } from './project-navigation';
+import { rebaseDraft, rebaseHistory } from './draft-rebase';
 import { canvasCommand, selectedKind, useLive } from '@/lib/live-canvas';
 import { create } from "zustand";
 
 import {
   errorMessage,
   normalizeAssets,
-  normalizeSnapshot,
   setPanelLayout,
   submitDesignContext,
   v2Assets,
@@ -138,13 +139,15 @@ type StudioState = {
   /* ---- v2 项目与工作台 ---- */
   v2Available: boolean | null;
   v2Error: string;
+  startupIssue: ReturnType<typeof startupIssue> | null;
+  checkPreview: () => Promise<void>;
   demo: boolean;
   draft: ThemeV2 | null;
   saved: ThemeV2 | null;
   revision: number;
   dirty: boolean;
   syncing: "idle" | "patching" | "saving" | "error" | "conflict";
-  conflict: { message: string } | null;
+  conflict: { message: string; sent?: ThemeV2 } | null;
   remoteUpdate: { revision: number; draft: ThemeV2; saved: ThemeV2 } | null;
   catalog: CatalogEntry[];
   selection: string[];
@@ -203,10 +206,10 @@ type StudioState = {
   openPane: (id: PaneId) => void;
   closePane: () => void;
 
-  selectTheme: (id: string) => Promise<void>;
+  selectTheme: (id: string) => Promise<boolean>;
   applyCurrent: () => Promise<void>;
-  newTheme: () => void;
-  duplicateTheme: (id: string) => void;
+  newTheme: () => Promise<void>;
+  duplicateTheme: (id: string) => Promise<void>;
   deleteTheme: (id: string) => void;
   rename: (label: string) => void;
 
@@ -262,7 +265,8 @@ type StudioState = {
   refreshV2: (reason?: string) => Promise<void>;
   resolveConflictReload: () => Promise<void>;
   resolveConflictOverwrite: () => Promise<void>;
-  syncRemoteUpdate: () => void;
+  syncRemoteUpdate: () => Promise<void>;
+  chooseConflict: (choice: 'local' | 'remote') => Promise<void>;
   schedulePreview: (delay?: number) => void;
   scheduleInspect: (delay?: number) => void;
   renderPreview: () => Promise<void>;
@@ -401,13 +405,9 @@ export function imageUsage(themeList: Theme[], id: string): string[] {
 /* ---------------------------------------------------------------- store */
 
 let saveTimer = 0;
-let booted = false;
 let patchTimer = 0;
-let patchInFlight = false;
-let patchAgain = false;
-let patchWaiters: Array<() => void> = [];
+let patchInFlight: Promise<void> | null = null;
 let serverBase: ThemeV2 | null = null;
-let sentDraft: ThemeV2 | null = null;
 let previewTimer = 0;
 let inspectTimer = 0;
 let txSeq = 0;
@@ -518,6 +518,8 @@ export const useStudio = create<StudioState>((set, get) => {
   function applyDraft(next: ThemeV2, options: { undo?: boolean; schedule?: boolean } = {}): void {
     const prev = get().draft;
     if (prev && v2.deepEqual(prev, next)) return;
+    if (next.id !== get().active) return;
+    navigation.cancel();
     const undoStack =
       options.undo === false || !prev ? get().undoStack : [...get().undoStack.slice(-59), v2.clone(prev)];
     const redoStack = options.undo === false || !prev ? get().redoStack : [];
@@ -558,24 +560,90 @@ export const useStudio = create<StudioState>((set, get) => {
     return [...new Set(ruleStates)];
   }
 
-  function adoptSnapshot(snapshot: { draft: ThemeV2; saved: ThemeV2; revision: number }): void {
-    serverBase = v2.clone(snapshot.draft);
+  let projectEpoch = 0;
+  let refreshSerial = 0;
+  let historySerial = 0;
+  let previewCheck = 0;
+  const navigation = projectNavigation(get, (snapshot, library) => {
     const theme = snapshot.draft;
+    projectEpoch++;
+    serverBase = v2.clone(theme);
     set({
-      draft: theme,
-      saved: snapshot.saved,
-      revision: snapshot.revision,
-      dirty: !v2.deepEqual(theme, snapshot.saved),
-      syncing: "idle",
-      conflict: null,
-      remoteUpdate: null,
-      undoStack: [],
-      redoStack: [],
-      catalog: mergeCatalog(theme),
+      ...library,
+      active: theme.id, v2Available: true, v2Error: '', startupIssue: null,
+      draft: theme, saved: snapshot.saved, revision: snapshot.revision,
+      dirty: !v2.deepEqual(theme, snapshot.saved), syncing: 'idle', conflict: null, remoteUpdate: null,
+      selection: [], primary: null, selectedStates: [], hoverComponent: null, flash: null,
+      catalog: mergeCatalog(theme), activeFile: Object.keys(theme.files ?? {})[0] ?? '',
+      editorSelection: null, editorJump: null, undoStack: [], redoStack: [],
+      history: [], historyLoading: false, historyError: '', candidates: [], comparison: null, transactions: [],
+      session: { active: false, stopped: false, baselineRevision: null, baselineTheme: null, startedAt: null },
+      assets: [], assetsError: '', inspect: { status: 'idle', data: null, error: '' },
     });
     syncThemeList(theme);
-    schedulePreview(60);
-    scheduleInspect(60);
+    schedulePreview(0);
+    scheduleInspect(0);
+    void get().refreshHistory();
+    if (get().rightTab === 'assets') void get().refreshAssets();
+  }, () => Boolean(patchInFlight || (get().draft && v2.computeMergePatch(serverBase, get().draft))));
+
+  function startupFailed(issue: ReturnType<typeof startupIssue>) {
+    set({ startupIssue: issue, v2Available: false, v2Error: issue.detail, loading: false });
+    get().setStatus(`${issue.title}：${issue.detail || issue.hint}`, true, { toast: false });
+  }
+
+  async function drain(): Promise<void> {
+    const { active: id, draft, revision: baseRevision } = get();
+    if (!id || !draft || !serverBase) return;
+    const changes = v2.computeMergePatch(serverBase, draft);
+    if (!changes) {
+      set({ dirty: !v2.deepEqual(draft, get().saved ?? draft), syncing: 'idle' });
+      return;
+    }
+    const sent = v2.clone(draft);
+    const epoch = projectEpoch;
+    refreshSerial++;
+    const txId = pushTx({ kind: 'patch', status: 'pending', title: `草稿同步 r${baseRevision}`, detail: summaryOfPatch(changes) });
+    set({ syncing: 'patching' });
+    try {
+      const snapshot = await v2Patch(id, baseRevision, changes);
+      if (projectEpoch !== epoch || get().active !== id) return;
+      const current = get().draft ?? sent;
+      const { draft: next, conflicts } = rebaseDraft(sent, snapshot.draft, current, 'local');
+      if (conflicts.length) {
+        const message = `同步期间发生版本冲突：${conflicts.join('、')}`;
+        updateTx(txId, { status: 'conflict', title: '版本冲突', detail: message });
+        set({ syncing: 'conflict', conflict: { message, sent }, remoteUpdate: snapshot });
+        return;
+      }
+      const history = rebaseHistory(get(), sent, snapshot.draft);
+      serverBase = v2.clone(snapshot.draft);
+      set({ ...history, draft: next, saved: snapshot.saved, revision: snapshot.revision,
+        dirty: !v2.deepEqual(next, snapshot.saved), syncing: 'idle', conflict: null, remoteUpdate: null });
+      syncThemeList(next);
+      updateTx(txId, { status: 'success', title: `草稿已同步 r${snapshot.revision}`, revision: snapshot.revision });
+      schedulePreview(120);
+      scheduleInspect(160);
+    } catch (error) {
+      if (projectEpoch !== epoch) return;
+      const message = errorMessage(error);
+      if ((error as { code?: string })?.code === 'CONFLICT' || /conflict|版本冲突/i.test(message)) {
+        updateTx(txId, { status: 'conflict', title: '版本冲突', detail: message });
+        set({ syncing: 'conflict', conflict: { message } });
+        try {
+          const remote = await v2Read(id);
+          if (projectEpoch === epoch && get().conflict) set({ remoteUpdate: remote });
+        } catch (readError) {
+          if (projectEpoch === epoch) get().setStatus(`读取冲突版本失败：${errorMessage(readError)}`, true);
+        }
+      } else {
+        updateTx(txId, { status: 'error', title: '草稿同步失败', detail: message });
+        set({ syncing: 'error' });
+        get().setStatus(`草稿同步失败：${message}`, true, { toast: false });
+      }
+      return;
+    }
+    if (v2.computeMergePatch(serverBase, get().draft)) await drain();
   }
 
   return {
@@ -593,6 +661,7 @@ export const useStudio = create<StudioState>((set, get) => {
     runtimeApi: { available: null, reason: "" },
 
     v2Available: null,
+    startupIssue: null,
     v2Error: "",
     demo: false,
     draft: null,
@@ -718,13 +787,14 @@ export const useStudio = create<StudioState>((set, get) => {
     },
 
     async load() {
-      if (booted) return;
-      booted = true;
-      set({ loading: true });
+      if (get().loading || get().draft) return;
+      navigation.cancel();
+      set({ loading: true, startupIssue: null, v2Available: null, v2Error: '' });
       try {
         const library = (await invoke("studio.library")) as LibraryResponse;
         const themes = asThemes(library.themes);
-        const active = library.active || themes[0]?.id || "";
+        if (!Array.isArray(library.themes)) throw Error('未收到有效的主题列表');
+        const active = themes.find(theme => theme.id === library.active)?.id ?? themes[0]?.id ?? '';
         const demo = Boolean((globalThis as unknown as { __piDemoBridge?: boolean }).__piDemoBridge);
         set({
           pluginId: library.pluginId || "pi.theme.studio",
@@ -738,39 +808,24 @@ export const useStudio = create<StudioState>((set, get) => {
           runtimeApi: library.runtimeApi ?? { available: null, reason: "" },
           demo,
           loaded: true,
-          loading: false,
         });
-        if (active) {
-          try {
-            await get().readV2(active);
-            set({ v2Available: true, v2Error: "" });
-            schedulePreview(0);
-            scheduleInspect(0);
-          } catch (error) {
-            set({ v2Available: false, v2Error: errorMessage(error) });
-          }
-        } else {
-          set({ v2Available: false, v2Error: "主题库为空" });
+        if (!active && library.runtimeApi?.available === false) {
+          return startupFailed(startupIssue('runtime', library.runtimeApi.reason));
         }
-        const { applied, themes: list, v2Available } = get();
-        const label = (get().draft ?? list.find((theme) => theme.id === active))?.label ?? active;
-        if (v2Available) {
-          get().setStatus(
-            `已就绪 · ${list.length} 个主题 · v2 草稿 r${get().revision}` +
-              (applied ? ` · 当前应用：${applied}` : "") +
-              ` · 正在编辑「${label}」`,
-          );
-        } else {
-          get().setStatus(
-            applied
-              ? `已就绪 · ${list.length} 个主题 · 当前应用：${applied} · 正在编辑「${label}」`
-              : `已读取 ${list.length} 个主题 · 需要更新宿主或插件后才能编辑`,
-          );
+        if (!active) return startupFailed(startupIssue('empty'));
+        try {
+          const request = await navigation.begin();
+          if (await request?.open(active, false, false)) {
+            get().setStatus(`已就绪 · ${themes.length} 个主题 · v2 草稿 r${get().revision} · 正在编辑「${get().draft?.label}」`);
+            await get().checkPreview();
+          }
+        } catch (error) {
+          startupFailed(startupIssue('read', error));
         }
       } catch (error) {
-        booted = false;
+        startupFailed(startupIssue('library', error));
+      } finally {
         set({ loading: false });
-        get().setStatus(`读取主题库失败：${detail(error)}`, true);
       }
     },
 
@@ -781,40 +836,34 @@ export const useStudio = create<StudioState>((set, get) => {
     openPane: (id) => set({ pane: id, lastPane: id }),
     closePane: () => set({ pane: null }),
 
-    selectTheme(id) {
-      return (async () => {
-        if (get().v2Available) {
-          try {
-            await get().flushPatch();
-          } catch {
-            /* 切换前尽量把草稿同步过去 */
-          }
-        }
-        set({ active: id });
-        const theme = get().themes.find((item) => item.id === id);
-        void invoke("studio.state.put", { state: { active: id } }).catch(() => {
-          /* 只是记住上次编辑的对象，失败无所谓 */
-        });
-        if (get().v2Available) {
-          try {
-            await get().readV2(id);
-            const current = get().draft ?? theme;
-            get().setStatus(
-              current?.builtin
-                ? `正在预览内置预设「${current.label ?? id}」· 只读，改动请先在左侧复制一份`
-                : `正在编辑「${current?.label ?? id}」· 草稿自动保存，点「保存」写入版本`,
-            );
-          } catch (error) {
-            get().setStatus(`读取主题失败：${errorMessage(error)}`, true);
-          }
-          return;
-        }
-        get().setStatus(
-          theme?.builtin
-            ? `正在预览内置预设「${theme.label ?? id}」· 只读，改动请先在左侧复制一份`
-            : `正在编辑「${theme?.label ?? id}」· 改动会自动注册`,
-        );
-      })();
+    async checkPreview() {
+      const token = ++previewCheck;
+      const error = await previewError();
+      if (token !== previewCheck || useLive.getState().ready) return;
+      set({ preview: { ...get().preview, status: error ? 'error' : 'loading', error } });
+    },
+    async selectTheme(id) {
+      if (!id || (get().loading && !get().draft)) return false;
+      if (get().draft?.id === id) {
+        navigation.cancel();
+        return !get().conflict && !get().remoteUpdate && get().syncing !== 'error';
+      }
+      const startup = !get().draft;
+      const request = await navigation.begin();
+      if (!request) return false;
+      try {
+        if (!await request.open(id)) return false;
+        const current = get().draft;
+        get().setStatus(current?.builtin
+          ? `正在预览内置预设「${current.label}」· 只读，改动请先在左侧复制一份`
+          : `正在编辑「${current?.label ?? id}」· 草稿自动保存，点「保存」写入版本`);
+        if (startup) await get().checkPreview();
+        return get().active === id;
+      } catch (error) {
+        if (startup) startupFailed(startupIssue('read', error));
+        else get().setStatus(`读取主题失败：${errorMessage(error)}`, true);
+        return false;
+      }
     },
 
     async applyCurrent() {
@@ -825,7 +874,7 @@ export const useStudio = create<StudioState>((set, get) => {
         if (get().v2Available) {
           // 应用前必须先把草稿 patch 并保存成版本；失败就不写活动主题。
           const saved = await get().saveV2({ quiet: true });
-          if (!saved) {
+          if (!saved || get().active !== theme.id) {
             get().setStatus("保存草稿失败，已取消应用（没有写入活动主题）", true);
             return;
           }
@@ -855,104 +904,44 @@ export const useStudio = create<StudioState>((set, get) => {
         get().setStatus(`应用失败：${detail(error)}`, true);
       }
     },
-    newTheme() {
-      void (async () => {
-        const { themes, draft } = get();
-        if (!get().v2Available) {
-          get().setStatus("当前宿主不支持 v2 接口，无法新建主题", true, { toast: true });
-          return;
-        }
-        const taken = new Set(themes.map((theme) => theme.id));
-        let index = 1;
-        while (taken.has(`custom-${index}`)) index += 1;
-        const id = `custom-${index}`;
-        const theme: ThemeV2 = {
-          id,
-          label: `自定义 ${index}`,
-          base: themeBase(draft ?? activeTheme(get())),
-          schemaVersion: 2,
-          tokens: {},
-          regions: {},
-          variables: {},
-          shared: {},
-          components: [],
-          files: { "imported.css": "" },
-        };
-        try {
-          const raw = await v2Create(theme);
-          let actualId = id;
-          try {
-            actualId = normalizeSnapshot(raw, id).draft.id;
-          } catch {
-            /* 有些实现 create 只返回 { ok: true }，下面用请求的 id 读 */
-          }
-          await get().readV2(actualId);
-          try {
-            const library = (await invoke("studio.library")) as LibraryResponse;
-            const list = asThemes(library.themes);
-            set({
-              themes: list.some((item) => item.id === actualId)
-                ? list
-                : [...get().themes.filter((item) => item.id !== actualId), { ...theme, id: actualId }],
-            });
-          } catch {
-            set({ themes: [...get().themes.filter((item) => item.id !== actualId), { ...theme, id: actualId }] });
-          }
-          set({ active: actualId });
-          void invoke("studio.state.put", { state: { active: actualId } }).catch(() => {});
-          get().setStatus(`已新建「${theme.label}」· 草稿自动保存，点「保存」写入版本`);
-        } catch (error) {
-          get().setStatus(`新建失败：${errorMessage(error)}`, true);
-        }
-      })();
+    async newTheme() {
+      const request = await navigation.begin();
+      if (!request || !get().v2Available) return;
+      const { themes, draft } = get();
+      const taken = new Set(themes.map(theme => theme.id));
+      let index = 1;
+      while (taken.has(`custom-${index}`)) index++;
+      const theme: ThemeV2 = {
+        id: `custom-${index}`, label: `自定义 ${index}`, base: themeBase(draft ?? activeTheme(get())),
+        schemaVersion: 2, tokens: {}, regions: {}, variables: {}, shared: {}, components: [], files: { 'imported.css': '' },
+      };
+      try {
+        const raw = await v2Create(theme) as { ok?: boolean; error?: string; id?: string; draft?: ThemeV2 };
+        if (raw?.ok === false) throw Error(raw.error || '新建方案失败');
+        if (!await request.open(raw?.draft?.id ?? raw?.id ?? theme.id, true)) return;
+        get().setStatus(`已新建「${theme.label}」· 草稿自动保存，点「保存」写入版本`);
+      } catch (error) {
+        if (request.valid()) get().setStatus(`新建失败：${errorMessage(error)}`, true);
+      }
     },
 
-    duplicateTheme(id) {
-      void (async () => {
-        const themes = get().themes;
-        const source = get().draft?.id === id ? get().draft : themes.find((theme) => theme.id === id);
-        if (!source) return;
-        if (!get().v2Available) {
-          get().setStatus("当前宿主不支持 v2 接口，无法复制主题", true, { toast: true });
-          return;
-        }
-        const taken = new Set(themes.map((theme) => theme.id));
-        let copyId = `${id}-copy`;
-        let index = 2;
-        while (taken.has(copyId)) {
-          copyId = `${id}-copy-${index}`;
-          index += 1;
-        }
-        const copyLabel = `${source.label} 副本`.slice(0, 64);
-        const fallbackCopy: Theme = {
-          ...JSON.parse(JSON.stringify(source)),
-          id: copyId,
-          label: copyLabel,
-          builtin: false,
-        };
-        try {
-          await get().flushPatch();
-          await v2Fork(id, copyId);
-          try {
-            const library = (await invoke("studio.library")) as LibraryResponse;
-            const list = asThemes(library.themes);
-            set({
-              themes: list.some((item) => item.id === copyId)
-                ? list
-                : themes.flatMap((theme) => (theme.id === id ? [theme, fallbackCopy] : [theme])),
-            });
-          } catch {
-            set({
-              themes: themes.flatMap((theme) => (theme.id === id ? [theme, fallbackCopy] : [theme])),
-            });
-          }
-          void invoke("studio.state.put", { state: { active: copyId } }).catch(() => {});
-          await get().readV2(copyId);
-          get().setStatus(`已复制为「${copyLabel}」`);
-        } catch (error) {
-          get().setStatus(`复制失败：${errorMessage(error)}`, true);
-        }
-      })();
+    async duplicateTheme(id) {
+      const request = await navigation.begin();
+      if (!request || !get().v2Available) return;
+      const themes = get().themes;
+      if (!themes.some(theme => theme.id === id)) return;
+      const taken = new Set(themes.map(theme => theme.id));
+      let copyId = `${id}-copy`;
+      let index = 2;
+      while (taken.has(copyId)) copyId = `${id}-copy-${index++}`;
+      try {
+        const raw = await v2Fork(id, copyId) as { ok?: boolean; error?: string };
+        if (raw?.ok === false) throw Error(raw.error || '复制方案失败');
+        if (!await request.open(copyId, true)) return;
+        get().setStatus(`已复制为「${get().draft?.label ?? copyId}」`);
+      } catch (error) {
+        if (request.valid()) get().setStatus(`复制失败：${errorMessage(error)}`, true);
+      }
     },
 
     async deleteTheme(id) {
@@ -960,17 +949,18 @@ export const useStudio = create<StudioState>((set, get) => {
       if (!theme || theme.builtin || typeof window.confirm !== "function") return;
       try {
         const current = get().active === id;
-        if (current) {
-          await get().flushPatch();
-          if (get().active !== id || get().conflict || get().remoteUpdate || get().syncing === "error") {
-            throw new Error("请先同步草稿并处理版本冲突");
-          }
-        }
+        const request = current ? await navigation.begin() : null;
+        if (current && !request?.valid()) return;
         const snapshot = current ? get() : await v2Read(id);
+        if (!current && get().active === id) return;
         const baseRevision = snapshot.revision;
         if (!window.confirm(`删除「${snapshot.draft?.label ?? theme.label}」及全部历史版本（当前 r${baseRevision}）？此操作不可撤销。`)) return;
         const result = await invoke("studio.theme.remove", { id, baseRevision });
         if (!result.ok) throw new Error("宿主未确认删除");
+        if (get().active === id && !request?.valid()) {
+          get().setStatus('删除期间草稿已更改。本地修改仍保留，请先复制内容。', true);
+          return;
+        }
       } catch (error) {
         get().setStatus(`删除失败：${detail(error)}`, true);
         return;
@@ -980,14 +970,15 @@ export const useStudio = create<StudioState>((set, get) => {
       const nextActive = active === id ? (next[0]?.id ?? "") : active;
       set({
         themes: next,
-        active: nextActive,
+        active: active === id ? '' : active,
         applied: applied === id ? "" : applied,
-        ...(active === id ? { draft: null, saved: null, selection: [], primary: null, selectedStates: [] } : {}),
+        ...(active === id ? { draft: null, saved: null, selection: [], primary: null, selectedStates: [], undoStack: [], redoStack: [] } : {}),
       });
       if (active === id) {
+        projectEpoch++;
         serverBase = null;
-        if (get().v2Available && nextActive) void get().readV2(nextActive);
-        else if (!nextActive) set({ preview: { status: "idle", image: "", bounds: [], error: "", at: 0 } });
+        if (nextActive) await get().selectTheme(nextActive);
+        else startupFailed(startupIssue('empty'));
       }
       get().setStatus(`已删除「${theme.label}」`);
     },
@@ -1285,6 +1276,8 @@ export const useStudio = create<StudioState>((set, get) => {
     },
 
     async importTheme() {
+      const request = await navigation.begin();
+      if (!request) return;
       get().setStatus("正在读取导出包…");
       get().pushToast(
         {
@@ -1297,6 +1290,7 @@ export const useStudio = create<StudioState>((set, get) => {
       );
       try {
         const result = await invoke("studio.theme.import");
+        if (!request.valid()) return;
         if (result.canceled) {
           get().setStatus("已取消导入");
           get().pushToast(
@@ -1305,22 +1299,12 @@ export const useStudio = create<StudioState>((set, get) => {
           );
           return;
         }
-        const library = (await invoke("studio.library")) as LibraryResponse;
-        set({
-          themes: asThemes(library.themes),
-          images: asImages(library.images),
-          orphans: asOrphans(library.orphans),
-          active: result.imported?.id ?? get().active,
-        });
         if (result.imported) {
-          void invoke("studio.state.put", { state: { active: result.imported.id } }).catch(() => {});
-          if (get().v2Available) {
-            try {
-              await get().readV2(result.imported.id);
-            } catch (error) {
-              get().setStatus(`已导入，但读取 v2 草稿失败：${errorMessage(error)}`, true);
-            }
-          }
+          if (!await request.open(result.imported.id, true)) return;
+        } else {
+          const library = await invoke('studio.library');
+          if (!request.valid()) return;
+          set({ themes: asThemes(library.themes), images: asImages(library.images), orphans: asOrphans(library.orphans) });
         }
         const parts = [`已导入「${result.imported?.label ?? "主题"}」`];
         if (result.images) parts.push(`${result.images} 张图`);
@@ -1333,10 +1317,11 @@ export const useStudio = create<StudioState>((set, get) => {
           title: `已导入「${result.imported?.label ?? "主题"}」`,
           detail: parts.slice(1).join("\n") || (result.imported ? humanSize(result.imported.bytes) : ""),
           action: result.imported
-            ? { label: "应用这个主题", run: () => void get().applyCurrent() }
+            ? { label: "应用这个主题", run: () => { if (get().active === result.imported?.id) void get().applyCurrent(); } }
             : undefined,
         });
       } catch (error) {
+        if (!request.valid()) return;
         const message = detail(error);
         get().setStatus(`导入失败：${message}`, true, { toast: false });
         get().pushToast({ key: "studio.import", kind: "error", title: "导入失败", detail: message });
@@ -1528,144 +1513,18 @@ export const useStudio = create<StudioState>((set, get) => {
     },
     applyDraft: (next, options) => applyDraft(next, options),
     async readV2(id) {
-      const snapshot = await v2Read(id);
-      const theme = snapshot.draft;
-      serverBase = v2.clone(theme);
-      set({
-        active: id,
-        draft: theme,
-        saved: snapshot.saved,
-        revision: snapshot.revision,
-        dirty: !v2.deepEqual(theme, snapshot.saved),
-        syncing: "idle",
-        conflict: null,
-        remoteUpdate: null,
-        selection: [],
-        primary: null,
-        selectedStates: [],
-        hoverComponent: null,
-        flash: null,
-        catalog: mergeCatalog(theme),
-        activeFile: Object.keys(theme.files ?? {})[0] ?? "",
-        editorSelection: null,
-        editorJump: null,
-        undoStack: [],
-        redoStack: [],
-        history: [],
-        historyLoading: false,
-        historyError: "",
-        candidates: [],
-        comparison: null,
-        transactions: [],
-        session: { active: false, stopped: false, baselineRevision: null, baselineTheme: null, startedAt: null },
-        assets: [],
-        assetsError: "",
-        inspect: { status: "idle", data: null, error: "" },
-        preview: { status: "loading", image: "", bounds: [], error: "", at: 0 },
-      });
-      syncThemeList(theme);
-      schedulePreview(0);
-      scheduleInspect(0);
-      void get().refreshHistory();
-      if (get().rightTab === "assets") void get().refreshAssets();
+      await get().selectTheme(id);
     },
     async flushPatch() {
-      if (get().conflict) return;
+      if (patchInFlight) return patchInFlight;
+      if (get().conflict || get().remoteUpdate || get().syncing === 'saving') return;
       if (!get().v2Available || !get().draft) return;
       if (patchTimer) {
         window.clearTimeout(patchTimer);
         patchTimer = 0;
       }
-      if (patchInFlight) {
-        patchAgain = true;
-        await new Promise<void>((resolve) => patchWaiters.push(resolve));
-        await get().flushPatch();
-        return;
-      }
-      const id = get().active;
-      const draft = get().draft;
-      if (!id || !draft) return;
-      const base = serverBase ?? get().saved ?? draft;
-      const changes = v2.computeMergePatch(base, draft);
-      if (!changes) {
-        set({ dirty: !v2.deepEqual(draft, get().saved ?? draft) });
-        return;
-      }
-      patchInFlight = true;
-      patchAgain = false;
-      sentDraft = v2.clone(draft);
-      const baseRevision = get().revision;
-      const txId = pushTx({
-        kind: "patch",
-        status: "pending",
-        title: `草稿同步 r${baseRevision}`,
-        detail: summaryOfPatch(changes),
-      });
-      set({ syncing: "patching" });
-      let ok = false;
-      try {
-        const snapshot = await v2Patch(id, baseRevision, changes);
-        if (get().active !== id) return;
-        ok = true;
-        const current = get().draft;
-        let nextDraft = snapshot.draft;
-        if (current && sentDraft && !v2.deepEqual(current, sentDraft)) {
-          const pending = v2.computeMergePatch(sentDraft, current);
-          if (pending) {
-            nextDraft = v2.applyMergePatch(v2.clone(snapshot.draft), pending);
-            patchAgain = true;
-          }
-        }
-        serverBase = v2.clone(snapshot.draft);
-        set({
-          draft: nextDraft,
-          saved: snapshot.saved,
-          revision: snapshot.revision,
-          dirty: !v2.deepEqual(nextDraft, snapshot.saved),
-          syncing: "idle",
-          conflict: null,
-          remoteUpdate: null,
-        });
-        syncThemeList(nextDraft);
-        updateTx(txId, {
-          status: "success",
-          title: `草稿已同步 r${snapshot.revision}`,
-          detail: summaryOfPatch(changes),
-          revision: snapshot.revision,
-        });
-        schedulePreview(120);
-        scheduleInspect(160);
-      } catch (error) {
-        const message = errorMessage(error);
-        if ((error as { code?: string })?.code === "CONFLICT" || /conflict|版本冲突/i.test(message)) {
-          updateTx(txId, { status: "conflict", title: "版本冲突", detail: message });
-          set({ syncing: "conflict", conflict: { message } });
-          try {
-            const remote = await v2Read(id);
-            serverBase = v2.clone(remote.draft);
-            set({ remoteUpdate: { revision: remote.revision, draft: remote.draft, saved: remote.saved } });
-          } catch {
-            /* 保留本地草稿，等待用户重试 */
-          }
-        } else {
-          updateTx(txId, { status: "error", title: "草稿同步失败", detail: message });
-          set({ syncing: "error" });
-          get().setStatus(`草稿同步失败：${message}`, true, { toast: false });
-        }
-      } finally {
-        patchInFlight = false;
-        sentDraft = null;
-        const waiters = patchWaiters;
-        patchWaiters = [];
-        for (const resolve of waiters) resolve();
-      }
-      if (ok && !get().conflict) {
-        const pending = v2.computeMergePatch(serverBase ?? {}, get().draft ?? {});
-        if (pending || patchAgain) {
-          patchAgain = false;
-          await get().flushPatch();
-        }
-      }
+      patchInFlight = drain().finally(() => { patchInFlight = null; });
+      return patchInFlight;
     },
     async saveV2(options) {
       if (!get().v2Available || !get().draft) {
@@ -1674,7 +1533,7 @@ export const useStudio = create<StudioState>((set, get) => {
       }
       const id = get().active;
       await get().flushPatch();
-      if (get().active !== id || get().syncing === "error") return false;
+      if (get().active !== id || get().remoteUpdate || get().syncing === 'error' || get().syncing === 'saving') return false;
       if (get().conflict) {
         get().setStatus("存在版本冲突，请先处理冲突再保存", true, { toast: false });
         return false;
@@ -1691,6 +1550,7 @@ export const useStudio = create<StudioState>((set, get) => {
         }
         return true;
       }
+      refreshSerial++;
       set({ syncing: "saving" });
       const txId = pushTx({
         kind: "save",
@@ -1737,17 +1597,21 @@ export const useStudio = create<StudioState>((set, get) => {
         return true;
       } catch (error) {
         const message = errorMessage(error);
-        updateTx(txId, { status: "error", title: "保存失败", detail: message });
-        set({ syncing: "error" });
+        updateTx(txId, { status: 'error', title: '保存失败', detail: message });
+        set({ syncing: 'error' });
         get().setStatus(`保存失败：${message}`, true);
         return false;
+      } finally {
+        if (get().active === id && v2.computeMergePatch(serverBase, get().draft)) schedulePatch();
       }
     },
     async restoreV2(revision) {
       if (!get().v2Available) return;
       const id = get().active;
       await get().flushPatch();
-      if (get().active !== id || get().conflict || get().syncing === "error") return;
+      if (get().active !== id || get().conflict || get().remoteUpdate || get().syncing !== 'idle') return;
+      const epoch = projectEpoch;
+      refreshSerial++;
       const before = get().draft;
       const txId = pushTx({
         kind: "restore",
@@ -1757,7 +1621,7 @@ export const useStudio = create<StudioState>((set, get) => {
       });
       try {
         const snapshot = await v2Restore(id, revision, get().revision);
-        if (get().active !== id || get().revision > snapshot.revision) return;
+        if (epoch !== projectEpoch || get().active !== id || get().revision > snapshot.revision) return;
         if (get().draft !== before && !v2.deepEqual(get().draft, before)) {
           set({ remoteUpdate: { revision: snapshot.revision, draft: snapshot.draft, saved: snapshot.saved } });
           updateTx(txId, { status: "conflict", title: "恢复期间有新编辑，请核对后合并" });
@@ -1830,13 +1694,14 @@ export const useStudio = create<StudioState>((set, get) => {
     async refreshHistory() {
       if (!get().v2Available || !get().active) return;
       const id = get().active;
+      const serial = ++historySerial;
       set({ historyLoading: true, historyError: "" });
       try {
         const entries = await v2History(id);
-        if (id !== get().active) return;
+        if (serial !== historySerial || id !== get().active) return;
         set({ history: entries, historyLoading: false });
       } catch (error) {
-        if (id !== get().active) return;
+        if (serial !== historySerial || id !== get().active) return;
         set({ historyLoading: false, historyError: errorMessage(error) });
       }
     },
@@ -1845,9 +1710,11 @@ export const useStudio = create<StudioState>((set, get) => {
       if (get().session.stopped) return;
       if (patchInFlight || get().syncing === "saving" || get().syncing === "patching") return;
       const id = get().active;
+      const epoch = projectEpoch, serial = ++refreshSerial;
       try {
         const remote = await v2Read(id);
-        if (id !== get().active || patchInFlight) return;
+        if (epoch !== projectEpoch || serial !== refreshSerial || id !== get().active || patchInFlight || get().session.stopped) return;
+        if (remote.revision < Math.max(get().revision, get().remoteUpdate?.revision ?? 0)) return;
         const local = get().draft;
         const pending = local && serverBase ? v2.computeMergePatch(serverBase, local) : null;
         const sameRevision = remote.revision === get().revision;
@@ -1864,7 +1731,8 @@ export const useStudio = create<StudioState>((set, get) => {
           }
           return;
         }
-        if (!pending) {
+        if (!pending && !get().conflict) {
+          const history = serverBase ? rebaseHistory(get(), serverBase, remote.draft) : {};
           serverBase = v2.clone(remote.draft);
           set({
             draft: remote.draft,
@@ -1874,8 +1742,7 @@ export const useStudio = create<StudioState>((set, get) => {
             remoteUpdate: null,
             conflict: null,
             syncing: "idle",
-            undoStack: [],
-            redoStack: [],
+            ...history,
           });
           syncThemeList(remote.draft);
           pushTx({
@@ -1902,15 +1769,18 @@ export const useStudio = create<StudioState>((set, get) => {
       }
     },
     async resolveConflictReload() {
-      const id = get().active;
+      const { active: id, draft } = get();
+      const epoch = projectEpoch, serial = ++refreshSerial;
+      if (patchInFlight || get().syncing === 'saving') return;
       try {
         const remote = await v2Read(id);
+        if (epoch !== projectEpoch || serial !== refreshSerial || get().draft !== draft || patchInFlight || remote.revision < get().revision) return;
         serverBase = v2.clone(remote.draft);
         set({
           draft: remote.draft,
           saved: remote.saved,
           revision: remote.revision,
-          dirty: false,
+          dirty: !v2.deepEqual(remote.draft, remote.saved),
           conflict: null,
           remoteUpdate: null,
           syncing: "idle",
@@ -1928,60 +1798,55 @@ export const useStudio = create<StudioState>((set, get) => {
         scheduleInspect(100);
         get().setStatus(`已重新同步到 r${remote.revision}`);
       } catch (error) {
-        get().setStatus(`同步失败：${errorMessage(error)}`, true);
+        if (epoch === projectEpoch) get().setStatus(`同步失败：${errorMessage(error)}`, true);
       }
     },
     async resolveConflictOverwrite() {
-      const id = get().active;
-      try {
-        const remote = await v2Read(id);
-        serverBase = v2.clone(remote.draft);
-        set({
-          revision: remote.revision,
-          saved: remote.saved,
-          conflict: null,
-          remoteUpdate: null,
-          syncing: "idle",
-        });
-        pushTx({
-          kind: "refresh",
-          status: "info",
-          title: `将本地修改重新应用到 r${remote.revision}`,
-          revision: remote.revision,
-        });
-        schedulePatch(0);
-        get().setStatus(`将本地修改重新应用到 r${remote.revision}`);
-      } catch (error) {
-        get().setStatus(`重试失败：${errorMessage(error)}`, true);
+      // Retry the original proposal, never diff the whole local draft against a newer head.
+      if (patchInFlight || !get().conflict) return;
+      // An acknowledgement may already include the first half of a user's edits.
+      // Re-check the remaining edits against that acknowledgement, not the old head.
+      const { conflict, remoteUpdate, draft } = get();
+      if (conflict?.sent && remoteUpdate && draft) {
+        if (rebaseDraft(conflict.sent, remoteUpdate.draft, draft).conflicts.length) return;
+        await get().chooseConflict('remote');
+        return;
       }
+      if (!v2.computeMergePatch(serverBase, get().draft)) {
+        await get().syncRemoteUpdate();
+        return;
+      }
+      set({ conflict: null, remoteUpdate: null, syncing: 'idle' });
+      await get().flushPatch();
     },
-    syncRemoteUpdate() {
-      const remote = get().remoteUpdate;
-      const local = get().draft;
-      if (!remote || !local) return;
-      const base = serverBase ?? remote.draft;
-      const pending = v2.computeMergePatch(base, local);
-      const merged = pending ? v2.applyMergePatch(v2.clone(remote.draft), pending) : remote.draft;
+    async syncRemoteUpdate() {
+      const { remoteUpdate, draft } = get();
+      if (!remoteUpdate || !draft || !serverBase || patchInFlight) return;
+      if (v2.computeMergePatch(serverBase, draft)) {
+        if (get().conflict) return;
+        set({ remoteUpdate: null });
+        await get().flushPatch();
+        return;
+      }
+      await get().chooseConflict('remote');
+    },
+    async chooseConflict(choice) {
+      const { remoteUpdate: remote, draft, conflict } = get();
+      if (!remote || !draft || !serverBase || patchInFlight) return;
+      const base = conflict?.sent ?? serverBase;
+      const result = rebaseDraft(base, remote.draft, draft, choice);
+      if (result.conflicts.length) {
+        if (!conflict || !window.confirm(`仅对以下冲突采用${choice === 'local' ? '本地' : '外部'}版本（重复选择器按整组处理），其他改动合并：\n${result.conflicts.join('\n')}`)) return;
+      }
+      refreshSerial++;
+      const history = rebaseHistory(get(), base, remote.draft);
       serverBase = v2.clone(remote.draft);
-      set({
-        draft: merged,
-        saved: remote.saved,
-        revision: remote.revision,
-        dirty: !v2.deepEqual(merged, remote.saved),
-        remoteUpdate: null,
-        conflict: null,
-        syncing: "idle",
-      });
-      syncThemeList(merged);
-      schedulePatch(0);
-      schedulePreview(100);
-      scheduleInspect(120);
-      pushTx({
-        kind: "refresh",
-        status: "info",
-        title: `已把本地修改合并到 r${remote.revision}`,
-        revision: remote.revision,
-      });
+      set({ ...history, draft: result.draft, saved: remote.saved, revision: remote.revision,
+        dirty: !v2.deepEqual(result.draft, remote.saved), conflict: null, remoteUpdate: null, syncing: 'idle' });
+      syncThemeList(result.draft);
+      schedulePreview();
+      scheduleInspect();
+      await get().flushPatch();
     },
     schedulePreview: (delay) => schedulePreview(delay),
     scheduleInspect: (delay) => scheduleInspect(delay),
@@ -1997,6 +1862,7 @@ export const useStudio = create<StudioState>((set, get) => {
       const stack = get().undoStack;
       const current = get().draft;
       if (!stack.length || !current) return;
+      navigation.cancel();
       const prev = v2.clone(stack[stack.length - 1]);
       set({
         draft: prev,
@@ -2013,6 +1879,7 @@ export const useStudio = create<StudioState>((set, get) => {
       const stack = get().redoStack;
       const current = get().draft;
       if (!stack.length || !current) return;
+      navigation.cancel();
       const next = v2.clone(stack[stack.length - 1]);
       set({
         draft: next,
@@ -2502,7 +2369,7 @@ export const useStudio = create<StudioState>((set, get) => {
       try {
         const current = get().active === target;
         if (current) await get().flushPatch();
-        if (current && (get().active !== target || get().conflict || get().syncing === "error")) {
+        if (current && (get().active !== target || get().conflict || get().remoteUpdate || get().syncing !== 'idle')) {
           throw new Error("草稿已切换或未同步，请检查版本后重试");
         }
         const revision = current ? get().revision : (await v2Read(target)).revision;
@@ -2642,39 +2509,23 @@ export const useStudio = create<StudioState>((set, get) => {
     },
     async importProjectFile(file) {
       if (!get().v2Available) return;
-      const txId = pushTx({ kind: "import" as never, status: "pending", title: `导入「${file.name}」` });
+      const request = await navigation.begin();
+      if (!request) return;
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!request.valid()) return;
         const raw = (await v2Import(file.name, bytes)) as Record<string, unknown> | undefined;
-        let nextId = "";
-        let snapshot: { draft: ThemeV2; saved: ThemeV2; revision: number } | null = null;
-        try {
-          snapshot = normalizeSnapshot(raw, String(raw?.id ?? ""));
-          nextId = snapshot.draft.id;
-        } catch {
-          const nested = (raw?.theme ?? raw?.draft ?? raw) as { id?: string } | undefined;
-          nextId = String(raw?.id ?? nested?.id ?? "");
-        }
-        try {
-          const library = (await invoke("studio.library")) as LibraryResponse;
-          set({ themes: asThemes(library.themes), images: asImages(library.images), orphans: asOrphans(library.orphans) });
-        } catch {
-          /* 主题库刷新失败不影响导入结果 */
-        }
-        if (nextId) {
-          set({ active: nextId });
-          void invoke("studio.state.put", { state: { active: nextId } }).catch(() => {});
-          if (snapshot) adoptSnapshot(snapshot);
-          else await get().readV2(nextId);
-          updateTx(txId, { status: "success", title: `已导入「${file.name}」`, detail: `主题 ${nextId}` });
-          get().setStatus(`已导入「${file.name}」→ ${nextId}`);
-        } else {
-          updateTx(txId, { status: "success", title: `已导入「${file.name}」`, detail: "主题库已刷新" });
-          get().setStatus(`已导入「${file.name}」· 主题库已刷新`);
-        }
+        if (!request.valid()) return;
+        if (raw?.ok === false) throw Error(String(raw.error ?? '项目包导入失败'));
+        const nested = (raw?.theme ?? raw?.draft ?? raw) as { id?: string } | undefined;
+        const nextId = String(raw?.id ?? nested?.id ?? '');
+        if (!nextId) throw Error('未收到导入方案的标识');
+        if (!await request.open(nextId, true)) return;
+        pushTx({ kind: 'session', status: 'success', title: `已导入「${file.name}」`, detail: `主题 ${nextId}` });
+        get().setStatus(`已导入「${file.name}」→ ${nextId}`);
       } catch (error) {
+        if (!request.valid()) return;
         const message = errorMessage(error);
-        updateTx(txId, { status: "error", title: "导入失败", detail: message });
         get().setStatus(`导入失败：${message}`, true);
       }
     },

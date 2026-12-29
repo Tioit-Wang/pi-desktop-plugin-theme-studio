@@ -2,6 +2,10 @@
 .live-bar :is(select,input), .live-prompt button { background: var(--tile, #8882); }
 .live-bar option { background: Canvas; color: CanvasText; }
 .live-bar :is(button,select):hover, .live-prompt button:hover { background: #8883; }
+.live-stage { container-type: inline-size; }
+.live-bar button.live-fit { display: inline-flex; align-items: center; gap: 4px; position: sticky; left: 0; z-index: 1; background: var(--panel, Canvas); }
+.live-bar button.live-fit:focus-visible { outline: 2px solid var(--accent, #538fff); outline-offset: -2px; }
+@container (width < 170px) { .live-bar .live-fit span { display: none; } }
 .live-bar input { width: 50px; appearance: textfield; }
 .live-bar input::-webkit-inner-spin-button { appearance: none; }
 .live-viewport { position:absolute; box-shadow: 0 1px 5px #0002, 0 8px 32px #0002; }

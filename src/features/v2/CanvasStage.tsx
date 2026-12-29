@@ -1,5 +1,5 @@
 import { LiveCollaboration } from './LiveCollaboration';
-import { CanvasTabs } from './CanvasTabs';
+import { CanvasTabs, useCanvasSession } from './CanvasTabs';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Maximize2, Minus, Plus } from 'lucide-react';
 import { invoke } from '@/lib/bridge';
@@ -7,6 +7,8 @@ import { canvasCommand, canvasUrl, connectCanvas, useLive, validCanvasMessage, t
 import { normalizeInspect } from '@/lib/v2-bridge';
 import { SIZE_PRESETS } from '@/lib/v2-types';
 import { compileTheme } from '@/lib/v2-utils';
+import { canvasStyleQueue } from './canvas-style';
+import type { ThemeV2 } from '@/lib/v2-types';
 import { useStudio } from '@/store/studio-store';
 import './live-canvas.css';
 
@@ -28,6 +30,7 @@ export function CanvasStage() {
   const primary = useStudio(s => s.primary);
   const { setZoom, setSceneSize } = useStudio.getState();
   const [available, setAvailable] = useState({ width: 800, height: 600 });
+  const [insets, setInsets] = useState({ marginLeft: 0, marginRight: 0 });
   const pan = useLive(s => s.pan);
   const [observation, setObservation] = useState(zero);
   function setPan(next: typeof zero | ((prev: typeof zero) => typeof zero)) {
@@ -38,7 +41,13 @@ export function CanvasStage() {
   const [hover, setHover] = useState<Picked | null>(null);
   const [missing, setMissing] = useState<{id: string; scene: string} | null>(null);
   const reveal = useRef('');
-  const factor = zoom === 'fit' ? Math.max(.05, Math.min((available.width - 40) / width, (available.height - 48) / height)) : zoom;
+  const canvasId = useCanvasSession(s => s.active);
+  const styles = useRef<ReturnType<typeof canvasStyleQueue<ThemeV2, unknown>> | null>(null);
+  useLayoutEffect(() => () => {
+    styles.current?.close();
+    styles.current = null;
+  }, [ready, canvasId, draft?.id, comparison?.id]);
+  const factor = zoom === 'fit' ? Math.min(Math.max(1, available.width - 40) / width, Math.max(1, available.height - 48) / height) : zoom;
   const scale = useRef(factor);
   scale.current = factor;
   function fit() { setZoom('fit'); setPan(zero); }
@@ -50,9 +59,36 @@ export function CanvasStage() {
     setZoom(next);
   }
   useLayoutEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setAvailable({ width: entry.contentRect.width, height: entry.contentRect.height }));
-    observer.observe(stage.current!);
+    const grid = stage.current!;
+    const workspace = grid.closest('.v2-workspace');
+    const sides = workspace?.querySelectorAll<HTMLElement>(':scope > aside');
+    const measure = () => {
+      // Reserve actual floating widths (including CSS caps), not stored
+      // preferences. Modal drawers obscure the whole editor until closed.
+      const modal = workspace?.closest('[data-v2-layout="compact"]');
+      const overlay = (side?: HTMLElement) => !modal && side && getComputedStyle(side).position === 'absolute'
+        ? side.getBoundingClientRect().width : 0;
+      const marginLeft = overlay(sides?.[0]), marginRight = overlay(sides?.[1]);
+      setInsets(prev => prev.marginLeft === marginLeft && prev.marginRight === marginRight ? prev : { marginLeft, marginRight });
+      setAvailable({ width: grid.clientWidth, height: grid.clientHeight });
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(grid);
+    if (workspace) observer.observe(workspace);
+    sides?.forEach(side => observer.observe(side));
+    measure();
     return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey) || event.key !== '0' ||
+          event.altKey || event.shiftKey || stage.current?.closest('[inert]') ||
+          (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable=true], .cm-editor, [role=dialog]'))) return;
+      event.preventDefault();
+      fit();
+    };
+    document.addEventListener('keydown', keydown);
+    return () => document.removeEventListener('keydown', keydown);
   }, []);
   useEffect(() => {
     let disposed = false;
@@ -121,20 +157,27 @@ export function CanvasStage() {
   useEffect(() => { if (ready && !primary) canvasCommand('clear'); }, [primary, ready]);
   useEffect(() => {
     if (!ready || !draft) return;
-    let stale = false;
-    // ScrubInput already publishes once per frame. Cancelling another queued frame
-    // on every draft change would starve the canvas until pointerup.
+    // Asset URLs must always be validated by the host. Keep showing validated
+    // progress even when that round trip takes longer than one input frame.
     const { css } = compileTheme(draft, { resolveImage: image => image.image ?? '' });
-    if (!/url\s*\(/i.test(css)) { canvasCommand('style', { css, base: draft.base }); return; }
-    void invoke('studio.v2', { action: 'canvasStyle', id: draft.id, theme: draft }).then(result => {
-      if (!stale) canvasCommand('style', { ...result as object, base: draft.base });
-    }).catch(error => { if (!stale) useStudio.getState().setStatus(String(error), true); });
-    return () => { stale = true; };
-  }, [ready, draft]);
+    if (!/url\s*\(/i.test(css)) {
+      styles.current?.close();
+      styles.current = null;
+      canvasCommand('style', { css, base: draft.base });
+      return;
+    }
+    styles.current ??= canvasStyleQueue<ThemeV2, unknown>(
+      theme => invoke('studio.v2', { action: 'canvasStyle', id: theme.id, theme }),
+      (result, theme) => canvasCommand('style', { ...result as object, base: theme.base }),
+      error => useStudio.getState().setStatus(String(error), true),
+    );
+    styles.current.push(draft);
+  }, [ready, draft, canvasId, comparison?.id]);
   const preset = SIZE_PRESETS.find(p => p.width === width && p.height === height);
-  return <section className="live-stage relative flex min-h-0 min-w-0 flex-1 flex-col">
+  return <section style={insets} className="live-stage relative flex min-h-0 min-w-0 flex-1 flex-col">
     <CanvasTabs />
     <div className="live-bar flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-2 text-ui-sm">
+      <button className="live-fit" aria-label="适配可见画布" aria-keyshortcuts="Control+0 Meta+0" title="适配 Ctrl+0" onClick={fit}><Maximize2 size={14} /><span>适配</span></button>
       {comparison && <button className="shrink-0" aria-label="返回草稿" onClick={() => useStudio.setState({ comparison: null })}>
         {comparison.name} · 返回草稿
       </button>}
@@ -150,7 +193,6 @@ export function CanvasStage() {
       <button aria-label="缩小" onClick={() => setZoom(clamp(factor / 1.15))}><Minus size={14} /></button>
       <button title="原始尺寸 Ctrl+1" onClick={() => { setPan(zero); setZoom(1); }}>{Math.round(factor * 100)}%</button>
       <button aria-label="放大" onClick={() => setZoom(clamp(factor * 1.15))}><Plus size={14} /></button>
-      <button title="适配 Ctrl+0" onClick={fit}><Maximize2 size={14} /></button>
     </div>
     <div ref={stage} className="v2-dot-grid relative min-h-0 flex-1 overflow-hidden" onDoubleClick={fit}
       onClick={e => { if (e.target === e.currentTarget) canvasCommand('clear'); }}>

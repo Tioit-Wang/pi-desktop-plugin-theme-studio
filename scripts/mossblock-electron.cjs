@@ -18,7 +18,10 @@ module.exports = async function checkControls({ wc, inside, test, shotSize }) {
       await document.fonts.ready;
       const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
       await frame();
-      await Promise.allSettled(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished));
+      // Hidden-window compositor animations may never resolve .finished.
+      for (const a of document.getAnimations()) {
+        if (Number.isFinite(a.effect?.getComputedTiming().endTime) && a.playbackRate > 0) a.finish();
+      }
       await frame(); await frame();
       const el=document.querySelector('${selector}');
       return {...el.getBoundingClientRect().toJSON(),radius:getComputedStyle(el).borderRadius,shadow:getComputedStyle(el).boxShadow};

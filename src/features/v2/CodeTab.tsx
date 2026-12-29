@@ -34,10 +34,10 @@ import type { ThemeBase } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useStudio } from "@/store/studio-store";
 
-function orderFiles(files: Record<string, string>): string[] {
+function orderFiles(files: Record<string, string>, first: string): string[] {
   return Object.keys(files).sort((a, b) => {
-    if (a === "imported.css") return -1;
-    if (b === "imported.css") return 1;
+    if (a === first) return -1;
+    if (b === first) return 1;
     return 0;
   });
 }
@@ -140,13 +140,15 @@ export function CodeTab() {
     : null;
 
   const files = displayTheme?.files ?? {};
-  const names = useMemo(() => orderFiles(files), [files]);
+  const source = displayTheme ? sourceInfo(displayTheme) : null;
+  const first = source?.file ?? "imported.css";
+  const names = useMemo(() => orderFiles(files, first), [files, first]);
   const activeFile = s.activeFile && names.includes(s.activeFile) ? s.activeFile : (names[0] ?? "");
   const value = activeFile ? (files[activeFile] ?? "") : "";
   const savedValue = savedDisplay?.files?.[activeFile] ?? "";
   const dirty = value !== savedValue;
 
-  const source = displayTheme ? sourceInfo(displayTheme) : null;
+  const fixedFile = Boolean(source?.missing || (activeFile === first && (source?.hasOriginal || source?.explicit)));
   const locked = Boolean(displayTheme && activeFile && isImportedFileLocked(displayTheme, activeFile));
   const viewingSourceDiff = sourceDiffOpen && Boolean(source?.originalCss != null) && activeFile === source?.file;
   const anyDiff = diffOpen || viewingSourceDiff;
@@ -225,8 +227,8 @@ export function CodeTab() {
     const next = renameDraft.trim();
     setRenaming(false);
     if (!next || next === activeFile) return;
-    if (locked) {
-      s.setStatus("导入底稿已锁定，请先显式解锁再重命名", true, { toast: false });
+    if (fixedFile) {
+      s.setStatus("导入底稿不能重命名", true, { toast: false });
       return;
     }
     if (!v2.isValidFileName(next)) {
@@ -251,7 +253,7 @@ export function CodeTab() {
     const next = addName.trim();
     setAdding(false);
     setAddName("");
-    if (!next) return;
+    if (!next || source?.missing) return;
     if (!v2.isValidFileName(next)) {
       s.setStatus("文件名需为 xxx.css，且不能包含路径分隔符", true, { toast: false });
       return;
@@ -290,8 +292,8 @@ export function CodeTab() {
   };
   const removeActiveFile = () => {
     if (!activeFile) return;
-    if (locked) {
-      s.setStatus("导入底稿已锁定，请先显式解锁再删除", true, { toast: false });
+    if (fixedFile) {
+      s.setStatus("导入底稿不能删除", true, { toast: false });
       return;
     }
     if (typeof window.confirm === "function" && !window.confirm(`删除文件「${activeFile}」？`)) return;
@@ -303,9 +305,22 @@ export function CodeTab() {
     setDiffOpen(false);
     setSourceDiffOpen(false);
     if (s.activeFile === activeFile) {
-      const remaining = orderFiles(files).filter((name) => name !== activeFile);
+      const remaining = names.filter((name) => name !== activeFile);
       s.setActiveFile(remaining[0] ?? "");
     }
+  };
+  const recoverSource = (fromFile: boolean) => {
+    if (!source?.missing) return;
+    const text = fromFile ? files[activeFile] : source.originalCss;
+    if (typeof text !== "string") return;
+    const operation = fromFile ? `将「${activeFile}」原样移回` : "用原始导入文本新建";
+    if (!window.confirm(`${operation}「${first}」并锁定？底稿将排在组件规则之前，其余文件不变。`)) return;
+    if (!updateDisplayTheme((draft) => {
+      draft.files = { ...draft.files, [first]: text };
+      if (fromFile) delete draft.files[activeFile];
+      draft.source = withSourceLock(draft, true).source;
+    })) return;
+    s.setActiveFile(first);
   };
   const toggleSourceLock = () => {
     if (!displayTheme || !source) return;
@@ -321,7 +336,7 @@ export function CodeTab() {
     s.setStatus(nextLocked ? "已重新锁定导入底稿" : "已显式解锁导入底稿，可安全编辑可识别声明");
   };
   const commitDeclaration = (item: DeclarationSummary, nextValue: string) => {
-    if (!activeFile) return;
+    if (!activeFile || source?.missing) return;
     try {
       if (locked) {
         const overrideName = "overrides.css";
@@ -416,7 +431,7 @@ export function CodeTab() {
                 type="button"
                 onClick={() => s.setActiveFile(name)}
                 title={
-                  name === "imported.css"
+                  name === first
                     ? `${name} · 编译时排在最前${fileLocked ? " · 底稿只读" : ""}`
                     : `${name} · 编译时排在组件规则之后`
                 }
@@ -427,7 +442,7 @@ export function CodeTab() {
                     : "border-transparent text-muted hover:bg-tile hover:text-ink",
                 )}
               >
-                {name === "imported.css" ? <span className="text-[9px] text-faint">最前</span> : null}
+                {name === first ? <span className="text-[9px] text-faint">最前</span> : null}
                 {fileLocked ? <Lock className="size-2.5 text-faint" aria-label="底稿只读" /> : null}
                 <span>{name}</span>
                 {fileDirty ? <i className="size-1.5 rounded-full bg-warning" title="与已保存版本不同" /> : null}
@@ -442,6 +457,7 @@ export function CodeTab() {
               variant="ghost"
               size="icon-sm"
               aria-label="新建 CSS 文件"
+              disabled={source?.missing}
               onClick={() => {
                 setAdding(true);
                 setAddName("");
@@ -450,7 +466,7 @@ export function CodeTab() {
               <Plus className="size-3.5" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>新建 CSS 文件（imported.css 最前，其余最后）</TooltipContent>
+          <TooltipContent>新建 CSS 文件（{first} 最前，其余最后）</TooltipContent>
         </Tooltip>
       </div>
 
@@ -507,7 +523,7 @@ export function CodeTab() {
               variant="ghost"
               size="icon-sm"
               aria-label="重命名文件"
-              disabled={!activeFile || locked}
+              disabled={!activeFile || fixedFile}
               onClick={() => {
                 setRenameDraft(activeFile);
                 setRenaming(true);
@@ -516,7 +532,7 @@ export function CodeTab() {
               <Pencil className="size-3" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>{locked ? "底稿已锁定，解锁后才能重命名" : "重命名当前文件"}</TooltipContent>
+          <TooltipContent>{fixedFile ? "导入底稿不能重命名" : "重命名当前文件"}</TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -524,13 +540,13 @@ export function CodeTab() {
               variant="ghost"
               size="icon-sm"
               aria-label="删除文件"
-              disabled={!activeFile || locked}
+              disabled={!activeFile || fixedFile}
               onClick={removeActiveFile}
             >
               <Trash2 className="size-3" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>{locked ? "底稿已锁定，解锁后才能删除" : "删除当前文件（原样从主题 files 移除）"}</TooltipContent>
+          <TooltipContent>{fixedFile ? "导入底稿不能删除" : "删除当前文件（原样从主题 files 移除）"}</TooltipContent>
         </Tooltip>
         <span className="mx-1 h-4 w-px bg-line" aria-hidden />
         <Tooltip>
@@ -602,7 +618,7 @@ export function CodeTab() {
               size="icon-sm"
               aria-label="安全声明"
               aria-pressed={safeOpen}
-              disabled={!activeFile || anyDiff || !safeItems.length}
+              disabled={!activeFile || source?.missing || anyDiff || !safeItems.length}
               onClick={() => setSafeOpen((open) => !open)}
             >
               <ShieldCheck className="size-3" />
@@ -649,7 +665,13 @@ export function CodeTab() {
       </div>
 
       {/* 导入底稿保护条 */}
-      {source && (source.format || source.hasOriginal || source.locked) ? (
+      {source?.missing ? (
+        <div className="flex flex-none flex-wrap items-center gap-1 border-b border-line p-2 text-ui-2xs">
+          <span>底稿 {first} 缺失，文件暂时只读。请选择改名后的文件或恢复原稿。</span>
+          {activeFile && <Button size="sm" onClick={() => recoverSource(true)}>当前文件移回底稿</Button>}
+          {source.hasOriginal && <Button size="sm" variant="ghost" onClick={() => recoverSource(false)}>从原稿恢复</Button>}
+        </div>
+      ) : source && (source.format || source.hasOriginal || source.explicit) ? (
         <div className="flex flex-none items-center gap-1.5 border-b border-line bg-tile px-2 py-1 text-ui-2xs">
           {source.locked ? <Lock className="size-3 flex-none text-faint" /> : <Unlock className="size-3 flex-none text-warning" />}
           <span className="min-w-0 truncate text-ink-2">
@@ -705,10 +727,12 @@ export function CodeTab() {
             <div className="p-3">
               <EmptyHint>
                 <span>主题还没有源码文件</span>
-                <span className="text-ui-2xs">新建 imported.css（编译时排在最前）或其它 CSS 文件（排在最后），内容原样保存。</span>
-                <Button size="sm" className="mt-1.5" onClick={() => s.addFile("imported.css")}>
-                  <Plus className="size-3" /> 新建 imported.css
-                </Button>
+                {!source?.missing && <>
+                  <span className="text-ui-2xs">新建 {first}（编译时排在最前）或其它 CSS 文件（排在最后），内容原样保存。</span>
+                  <Button size="sm" className="mt-1.5" onClick={() => s.addFile(first)}>
+                    <Plus className="size-3" /> 新建 {first}
+                  </Button>
+                </>}
               </EmptyHint>
             </div>
           ) : viewingSourceDiff && source?.originalCss != null ? (
@@ -771,9 +795,9 @@ export function CodeTab() {
       </div>
 
       <div className="flex h-6 flex-none items-center gap-2 overflow-hidden border-t border-line px-2.5 text-[10px] whitespace-nowrap text-faint">
-        <span className="truncate" title="imported.css 最先，其余文件按创建顺序最后；源码原样保存，不重排未知规则">
+        <span className="truncate" title={`${first} 最先，其余文件按创建顺序最后；源码原样保存，不重排未知规则`}>
           {locked ? "导入底稿只读 · " : ""}
-          imported.css 最先 · 其余文件最后 · 原样保存
+          {first} 最先 · 其余文件最后 · 原样保存
         </span>
         <span className="ml-auto flex items-center gap-1">
           {s.editorSelection && s.editorSelection.file === activeFile ? (

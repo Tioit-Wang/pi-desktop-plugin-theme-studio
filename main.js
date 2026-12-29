@@ -155,7 +155,7 @@ async function safeList() {
 /**
  * 宿主运行时主题 API（ADR 0249）是否可用。
  *
- * PI-Desktop < 0.14.8 的插件进程里没有 `pi.themes`，直接调用会抛出
+ * 部分旧版插件进程没有 `pi.themes`，直接调用会抛出
  * "Cannot read properties of undefined (reading 'upsert')" —— 对使用者毫无
  * 意义。所以启动时探测一次，之后所有写操作都给出可执行的提示。
  */
@@ -164,7 +164,7 @@ let runtimeApi = { available: null, reason: "" };
 function missingApiError() {
   return new Error(
     "宿主的运行时主题 API 不可用（pi.themes / pi.app.setTheme）。" +
-      "本插件需要 PI-Desktop ≥ 0.14.8；如果应用是从旧代码启动的，请从更新后的代码重启。" +
+      "请核对主题权限，并升级到支持实时画布和保护试用的 PI-Desktop。" +
       (runtimeApi.reason ? " 原始错误：" + runtimeApi.reason : ""),
   );
 }
@@ -2139,7 +2139,7 @@ async function onLoad() {
    if (!api.available) {
     console.warn(
       `[theme-studio] 运行时主题 API 不可用，本次不注册主题（${api.reason}）。` +
-        "需要 PI-Desktop ≥ 0.14.8；若应用是从旧代码启动的，请从更新后的代码重启。",
+        "请核对主题权限，并升级到支持实时画布和保护试用的 PI-Desktop。",
     );
     return;
   }

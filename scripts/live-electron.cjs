@@ -80,7 +80,11 @@ module.exports = async function checkCanvas(url) {
         await document.fonts.ready;
         const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
         await frame();
-        await Promise.allSettled(document.getAnimations().filter(a=>Number.isFinite(a.effect?.getComputedTiming().endTime)).map(a=>a.finished));
+        // A hidden Electron window can suspend the compositor at time zero.
+        // Capture the final state of finite transitions; leave loops alone.
+        for (const a of document.getAnimations()) {
+          if (Number.isFinite(a.effect?.getComputedTiming().endTime) && a.playbackRate > 0) a.finish();
+        }
         await frame(); await frame(); return true;
       })()`);
       assert.equal(await inside(`(()=>{const rect=document.querySelector('.tool-row.status-error.open .tool-row-body').getBoundingClientRect();return rect.height>40&&rect.top>0&&rect.bottom<document.querySelector('.composer-shell').getBoundingClientRect().top})()`), true);

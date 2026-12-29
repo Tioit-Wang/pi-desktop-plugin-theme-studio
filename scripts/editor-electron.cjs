@@ -479,6 +479,11 @@ if (process.type === 'renderer') {
       assert.equal(await inside(`Boolean(window.pluginBridge || window.require || window.process)`), false,
         'canvas iframe must have no preload/node bridge');
       assert.equal(await js(`document.querySelector('iframe[title="PadDesk 模拟应用"]').contentWindow === null`), false);
+      await waitHost('E04 shell controls mounted after startup', `!document.querySelector('.startup-splash') &&
+        ['.composer-input', '.composer-shell', '.composer-toolbar', '.send-btn', '.window-controls'].every(selector => {
+          const rect = document.querySelector(selector)?.getBoundingClientRect();
+          return rect?.width > 1 && rect.height > 1;
+        })`);
       const initial = await inside(`(() => {
         const q = s => document.querySelector(s);
         const visible = s => { const el = q(s); if (!el) return false; const r = el.getBoundingClientRect(); const c = getComputedStyle(el);
@@ -505,7 +510,28 @@ if (process.type === 'renderer') {
       assert.equal(initial.editable, 'true');
       assert.ok(initial.stylesheets >= 2);
       assert.equal(initial.sidebar.display, 'flex');
-      assert.equal(initial.sidebar.bg, 'rgb(10, 18, 26)', 'compiled theme token must reach real host sidebar');
+      const preset = baseDraft.tokens['bg-sidebar'];
+      assert.match(preset, /^#[0-9a-f]{6}$/i);
+      const presetRgb = `rgb(${preset.slice(1).match(/../g).map(hex => parseInt(hex, 16)).join(', ')})`;
+      assert.equal(initial.sidebar.bg, presetRgb, 'Tidal sidebar must match its declared palette');
+      // Send the fixture through the project and live canvas, never through iframe DOM injection.
+      const fixtureRgb = 'rgb(19, 87, 163)';
+      assert.notEqual(presetRgb, fixtureRgb);
+      const fixtureTurn = aiContext('e04-fixture');
+      const fixture = await ai('patch', { id, baseRevision: read().revision, changes: {
+        tokens: { 'bg-sidebar': '#1357a3' },
+        files: { 'e04.css': '.sidebar { background-color: var(--ds-bg-sidebar) !important; }' },
+      } }, fixtureTurn);
+      assert.notEqual(fixture.ok, false, fixture.error);
+      const sidebarColor = `getComputedStyle(document.querySelector('.sidebar')).backgroundColor`;
+      try {
+        await waitHost('E04 compiled fixture token reaches sidebar', `${sidebarColor} === '${fixtureRgb}'`);
+        assert.equal(await inside(sidebarColor), fixtureRgb);
+      } finally {
+        const restored = await ai('undo', { id, baseRevision: fixture.revision }, fixtureTurn);
+        assert.notEqual(restored.ok, false, restored.error);
+        await waitHost('E04 preset restored', `${sidebarColor} === '${presetRgb}'`);
+      }
       assert.ok(initial.topbarHeight > 20);
       console.log('EVIDENCE E04 frame', { url: initialFrame.url, sidebarWidth: initial.sidebar.width, shell: initial.shell });
     });
@@ -1133,6 +1159,7 @@ if (process.type === 'renderer') {
       const sequence = [599, 600, 599, 899, 900, 899, 1199, 1200, 1199, 900, 600, 599, 1200];
       const expectedBucket = width => width >= 1200 ? 'wide' : width >= 900 ? 'left-float' : width >= 600 ? 'both-float' : 'compact';
       const observed = [];
+      await clickTop('button[title="适配 Ctrl+0"]');
       for (const width of sequence) {
         win.setContentSize(width, 800);
         await until('layout bucket at ' + width, async () => await js(`document.querySelector('.v2-workbench')?.getAttribute('data-v2-layout') === ${JSON.stringify(expectedBucket(width))} &&
@@ -1151,6 +1178,15 @@ if (process.type === 'renderer') {
             selected: [...document.querySelectorAll('[aria-label="检查器"] code')].some(el => el.textContent.trim() === 'chat.tool') };
         })()`);
         assert.equal(snapshot.layout, expectedBucket(width), 'bucket at ' + width);
+        await until('fit stays reachable and unobscured at ' + width, () => js(`(() => {
+          const fit = document.querySelector('button[aria-label="适配可见画布"]');
+          if (!fit || fit.tabIndex < 0) return false;
+          const r = fit.getBoundingClientRect();
+          const viewport = document.querySelector('.live-viewport').getBoundingClientRect();
+          const [left, right] = [...document.querySelectorAll('.v2-workspace > aside')].map(el => el.getBoundingClientRect());
+          return fit.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) &&
+            viewport.width > 0 && viewport.left >= left.right - 1 && viewport.right <= (right.width ? right.left : innerWidth) + 1;
+        })()`), 3000);
         if (width >= 1200) {
           assert.ok(snapshot.left && snapshot.left.display !== 'none' && !['absolute', 'fixed'].includes(snapshot.left.position), 'wide: left must be stationary');
           assert.ok(snapshot.right && snapshot.right.display !== 'none' && !['absolute', 'fixed'].includes(snapshot.right.position), 'wide: right must be stationary');

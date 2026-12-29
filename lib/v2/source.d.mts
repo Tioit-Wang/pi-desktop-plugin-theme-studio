@@ -9,6 +9,7 @@ export type SourceInfo = {
   explicit: boolean;
   originalCss: string | null;
   hasOriginal: boolean;
+  missing: boolean;
 };
 
 export type CssDeclaration = {

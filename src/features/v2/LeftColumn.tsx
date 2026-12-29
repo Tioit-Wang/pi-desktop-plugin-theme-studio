@@ -391,8 +391,7 @@ export function LeftColumn() {
               if (!menu) return;
               const id = menu.id;
               void (async () => {
-                await s.selectTheme(id);
-                await s.applyCurrent();
+                if (await s.selectTheme(id) && useStudio.getState().active === id) await s.applyCurrent();
               })();
             }}
           >
@@ -409,7 +408,8 @@ export function LeftColumn() {
           <DropdownMenuItem onSelect={() => menu && s.duplicateTheme(menu.id)}>
             <Copy className="size-3.5" /> 复制
           </DropdownMenuItem>
-          <DropdownMenuItem disabled={menuLocked} onSelect={() => menu && s.selectTheme(menu.id).then(() => {
+          <DropdownMenuItem disabled={menuLocked} onSelect={() => menu && s.selectTheme(menu.id).then(selected => {
+            if (!selected || useStudio.getState().active !== menu.id) return;
             const input = document.querySelector<HTMLInputElement>("[data-theme-name]");
             input?.focus();
             input?.select();

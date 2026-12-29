@@ -285,17 +285,33 @@ export function Workbench() {
         ) : null}
 
         {s.conflict ? (
-          <div role="alert" className="flex flex-none items-center gap-2 border-b border-line bg-danger/10 px-3 py-1.5 text-ui-2xs text-danger">
+          <div role="alert" className="flex flex-none flex-wrap items-center gap-2 border-b border-line bg-danger/10 px-3 py-1.5 text-ui-2xs text-danger">
             <TriangleAlert className="size-3.5 flex-none" />
-            <span className="min-w-0 flex-1 truncate" title={s.conflict.message}>
+            <span className="max-h-16 min-w-40 flex-1 overflow-auto break-all" title={s.conflict.message}>
               版本冲突：{s.conflict.message} · 本地草稿已保留，请选择同步方式
             </span>
+            {s.remoteUpdate && <>
+              <Button variant="ghost" size="sm" className="h-5.5 px-1.5 text-ui-2xs" onClick={() => void s.chooseConflict('local')}>
+                冲突项用本地
+              </Button>
+              <Button variant="ghost" size="sm" className="h-5.5 px-1.5 text-ui-2xs" onClick={() => void s.chooseConflict('remote')}>
+                冲突项用外部
+              </Button>
+            </>}
             <Button variant="ghost" size="sm" className="h-5.5 px-1.5 text-ui-2xs" onClick={() => void s.resolveConflictReload()}>
               放弃本地并同步
             </Button>
             <Button variant="ghost" size="sm" className="h-5.5 px-1.5 text-ui-2xs" onClick={() => void s.resolveConflictOverwrite()}>
-              重试应用本地修改
+              重试合并
             </Button>
+          </div>
+        ) : null}
+
+        {s.syncing === 'error' && !s.remoteUpdate ? (
+          <div role="alert" className="flex flex-none items-center gap-2 border-b border-line bg-warning/10 px-3 py-1.5 text-ui-2xs text-warning">
+            <span className="min-w-0 flex-1 truncate" title={s.status}>同步失败，本地草稿已保留。{s.status}</span>
+            <Button variant="ghost" size="sm" onClick={() => void s.saveV2()}>重试保存</Button>
+            <Button variant="ghost" size="sm" onClick={() => void s.resolveConflictReload()}>放弃本地并同步</Button>
           </div>
         ) : null}
 
@@ -305,11 +321,11 @@ export function Workbench() {
             <span className="min-w-0 flex-1 truncate">
               检测到外部更新 r{s.remoteUpdate.revision}，本地有未提交修改（不会静默覆盖）
             </span>
-            <Button variant="ghost" size="sm" className="h-5.5 px-1.5 text-ui-2xs" onClick={() => s.syncRemoteUpdate()}>
+            <Button variant="ghost" size="sm" className="h-5.5 px-1.5 text-ui-2xs" onClick={() => void s.syncRemoteUpdate()}>
               合并本地修改
             </Button>
             <Button variant="ghost" size="sm" className="h-5.5 px-1.5 text-ui-2xs" onClick={() => void s.resolveConflictReload()}>
-              采用外部版本
+              放弃本地并同步
             </Button>
           </div>
         ) : null}
@@ -369,7 +385,12 @@ export function Workbench() {
               />
             </div>
           ) : null}
-          <CanvasStage />
+          {s.preview.status === 'error' ? (
+            <section role="alert" className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 p-4 text-center text-ui-sm text-muted">
+              <p className="break-all">{s.preview.error}</p>
+              <Button size="sm" onClick={() => void s.checkPreview()}>重新检测实时画布</Button>
+            </section>
+          ) : <CanvasStage />}
           {s.rightOpen ? (
             <div className="v2-resizer-slot v2-resizer-slot-right flex">
               <Resizer

@@ -128,10 +128,7 @@ export function detail(error: unknown): string {
   const hint = permissionHint(message);
   if (hint) return hint;
   if (/reading '(upsert|remove|list|setTheme)'/.test(message)) {
-    return (
-      "宿主的运行时主题 API 不可用（pi.themes / pi.app.setTheme），需要 PI-Desktop ≥ 0.14.8；" +
-      "若应用是从旧代码启动的，请从更新后的代码重启"
-    );
+    return "宿主主题服务不可用，请核对主题权限，并升级到支持实时画布和保护试用的 PI-Desktop。";
   }
   return message;
 }

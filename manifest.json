@@ -367,7 +367,7 @@
     "agent.tool.register"
   ],
   "engines": {
-    "piDesktop": ">=0.14.8"
+    "piDesktop": ">=0.26.0"
   },
   "activationEvents": [
     "onStartup",

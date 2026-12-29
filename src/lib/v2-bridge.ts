@@ -27,12 +27,10 @@ export class V2UnsupportedError extends Error {
   }
 }
 
-/** 旧宿主/旧插件进程不认识 studio.v2 时会抛这类错误。 */
+// A failure mentioning the channel or an unsupported file is not a missing channel.
 export function isUnsupportedError(error: unknown): boolean {
-  const message = String((error as { message?: unknown } | null)?.message ?? error ?? "");
-  return /unsupported panel channel|studio\.v2|unknown action|not supported|unsupported|不支持/i.test(
-    message,
-  );
+  return error instanceof V2UnsupportedError ||
+    /(?:unknown|unsupported|unrecognized) (?:panel )?channel\b|(?:未知|不支持的)(?:面板)?通道|studio\.v2 (?:channel )?(?:is )?(?:unavailable|not supported)/i.test(errorMessage(error));
 }
 
 export function errorMessage(error: unknown): string {
@@ -125,11 +123,12 @@ export function normalizeThemeV2(input: unknown): ThemeV2 | null {
 
 export function normalizeSnapshot(raw: unknown, id: string): V2Snapshot {
   const obj = asRecord(raw);
-  if (obj.ok === false) throw new Error(asString(obj.error, "studio.v2 请求失败"));
+  if (obj.ok === false) throw Object.assign(new Error(asString(obj.error, "studio.v2 请求失败")), { code: obj.code });
   const draft =
     normalizeThemeV2(obj.draft) ?? normalizeThemeV2(obj.theme) ?? normalizeThemeV2(raw) ?? null;
   if (!draft) throw new Error(`studio.v2 没有返回主题草稿（${id || "无 id"}）`);
   const saved = normalizeThemeV2(obj.saved) ?? draft;
+  if (id && (draft.id !== id || saved.id !== id)) throw Error("返回的草稿与请求的主题不匹配");
   const revision = asNumber(obj.revision ?? obj.rev, NaN);
   return { draft, saved, revision: Number.isFinite(revision) ? revision : 0 };
 }
